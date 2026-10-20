@@ -162,12 +162,13 @@ class CodexService:
                 "error": f"Codex account status failed: {exc}",
             }
 
-    def start_login(self) -> dict[str, Any]:
+    def start_login(self, device_code: bool = False) -> dict[str, Any]:
         with self._state_lock:
             if self._login_status == "pending":
                 raise AppError("ChatGPT sign-in is already pending.", 409)
         try:
-            handle = self._client().login_chatgpt()
+            client = self._client()
+            handle = client.login_chatgpt_device_code() if device_code else client.login_chatgpt()
         except Exception as exc:
             raise AppError(f"Could not start ChatGPT sign-in: {exc}", 502) from exc
         with self._state_lock:
@@ -175,7 +176,13 @@ class CodexService:
             self._login_status = "pending"
             self._login_error = ""
         threading.Thread(target=self._wait_for_login, args=(handle,), daemon=True).start()
-        return {"auth_url": handle.auth_url, "status": "pending"}
+        if device_code:
+            return {
+                "status": "pending",
+                "verification_url": handle.verification_url,
+                "user_code": handle.user_code,
+            }
+        return {"status": "pending", "auth_url": handle.auth_url}
 
     def _wait_for_login(self, handle: Any) -> None:
         try:
@@ -508,8 +515,8 @@ def codex_auth_state() -> dict[str, Any]:
     return _service.auth_state()
 
 
-def start_codex_login() -> dict[str, Any]:
-    return _service.start_login()
+def start_codex_login(device_code: bool = False) -> dict[str, Any]:
+    return _service.start_login(device_code=device_code)
 
 
 def logout_codex() -> dict[str, Any]:

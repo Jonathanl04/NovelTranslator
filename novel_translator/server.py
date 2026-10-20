@@ -95,7 +95,8 @@ class Handler(BaseHTTPRequestHandler):
             if parsed.path == "/api/codex/auth/login":
                 if method != "POST":
                     raise AppError("Method not allowed.", 405)
-                self.json(start_codex_login())
+                query = urllib.parse.parse_qs(parsed.query)
+                self.json(start_codex_login(first(query, "device_code").lower() == "true"))
                 return
             if parsed.path == "/api/codex/auth/logout":
                 if method != "POST":

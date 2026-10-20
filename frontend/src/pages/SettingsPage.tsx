@@ -1,4 +1,4 @@
-import { KeyRound, Loader2, LogIn, LogOut, Plus, RefreshCw, Save, Settings, Trash2, WalletCards } from "lucide-react";
+import { KeyRound, Loader2, LogIn, LogOut, Plus, RefreshCw, Save, Settings, Smartphone, Trash2, WalletCards } from "lucide-react";
 import { useEffect, useState } from "react";
 import { api } from "@/api";
 import { Button } from "@/components/ui/button";
@@ -52,6 +52,7 @@ export function SettingsPage({
   const [codexUsage, setCodexUsage] = useState<CodexRemainingUsage | null>(null);
   const [codexBusy, setCodexBusy] = useState(false);
   const [codexError, setCodexError] = useState("");
+  const [deviceCode, setDeviceCode] = useState<{ verificationUrl: string; userCode: string } | null>(null);
 
   useEffect(() => {
     void loadCodexState();
@@ -67,6 +68,7 @@ export function SettingsPage({
     try {
       const auth = await api.codexAuth();
       setCodexAuth(auth);
+      if (auth.status !== "pending") setDeviceCode(null);
       if (auth.signed_in) {
         const [models, remaining] = await Promise.allSettled([
           api.codexModels(false),
@@ -82,12 +84,17 @@ export function SettingsPage({
     }
   }
 
-  async function loginCodex() {
+  async function loginCodex(useDeviceCode: boolean) {
     setCodexBusy(true);
     setCodexError("");
+    setDeviceCode(null);
     try {
-      const login = await api.codexLogin();
-      window.open(login.auth_url, "_blank", "noopener,noreferrer");
+      const login = await api.codexLogin(useDeviceCode);
+      if (login.verification_url && login.user_code) {
+        setDeviceCode({ verificationUrl: login.verification_url, userCode: login.user_code });
+      } else if (login.auth_url) {
+        window.open(login.auth_url, "_blank", "noopener,noreferrer");
+      }
       setCodexAuth((current) => ({
         available: current?.available ?? true,
         signed_in: false,
@@ -109,6 +116,7 @@ export function SettingsPage({
       setCodexAuth(await api.codexLogout());
       setCodexModels(null);
       setCodexUsage(null);
+      setDeviceCode(null);
     } catch (caught) {
       setCodexError(errorText(caught));
     } finally {
@@ -270,15 +278,36 @@ export function SettingsPage({
                   <LogOut /> Sign out
                 </Button>
               ) : (
-                <Button type="button" variant="outline" onClick={loginCodex} disabled={codexBusy || codexAuth?.status === "pending"}>
-                  {codexBusy || codexAuth?.status === "pending" ? <Loader2 className="animate-spin" /> : <LogIn />}
-                  Sign in with ChatGPT
-                </Button>
+                <div className="flex flex-wrap gap-2">
+                  <Button type="button" variant="outline" onClick={() => loginCodex(false)} disabled={codexBusy || codexAuth?.status === "pending"}>
+                    {codexBusy || codexAuth?.status === "pending" ? <Loader2 className="animate-spin" /> : <LogIn />}
+                    Sign in with ChatGPT
+                  </Button>
+                  <Button type="button" variant="outline" onClick={() => loginCodex(true)} disabled={codexBusy || codexAuth?.status === "pending"}>
+                    {codexBusy || codexAuth?.status === "pending" ? <Loader2 className="animate-spin" /> : <Smartphone />}
+                    Sign in with device code
+                  </Button>
+                </div>
               )}
             </div>
             <p className="text-xs text-muted-foreground">
               Uses Codex subscription limits, not general OpenAI API credits. Credentials remain in Codex's user store.
+              The ChatGPT button opens a browser popup that redirects to localhost, so it only works when this app is
+              open on the same machine you're signing in from. If you access this app over a domain or from another
+              device, use the device code instead — it works from any browser, anywhere.
             </p>
+            {deviceCode ? (
+              <div className="rounded-md border bg-muted/40 p-3 text-sm">
+                <p>
+                  Visit{" "}
+                  <a href={deviceCode.verificationUrl} target="_blank" rel="noopener noreferrer" className="underline">
+                    {deviceCode.verificationUrl}
+                  </a>{" "}
+                  and enter this code:
+                </p>
+                <p className="mt-1 text-lg font-mono font-semibold tracking-wider">{deviceCode.userCode}</p>
+              </div>
+            ) : null}
             {codexError || codexAuth?.error ? <p className="text-xs text-destructive">{codexError || codexAuth?.error}</p> : null}
           </div>
         </section>

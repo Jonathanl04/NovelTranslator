@@ -77,8 +77,11 @@ export const api = {
   openrouterProviders: (model: string) =>
     request<OpenRouterProvider[]>(`/api/openrouter/providers?model=${encodeURIComponent(model)}`),
   codexAuth: () => request<CodexAuth>("/api/codex/auth"),
-  codexLogin: () =>
-    request<{ auth_url: string; status: "pending" }>("/api/codex/auth/login", { method: "POST" }),
+  codexLogin: (deviceCode = false) =>
+    request<{ auth_url?: string; verification_url?: string; user_code?: string; status: "pending" }>(
+      `/api/codex/auth/login?device_code=${deviceCode}`,
+      { method: "POST" },
+    ),
   codexLogout: () => request<CodexAuth>("/api/codex/auth/logout", { method: "POST" }),
   codexModels: (refresh = false) =>
     request<CodexModels>(`/api/codex/models?refresh=${refresh}`),
