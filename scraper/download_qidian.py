@@ -24,6 +24,24 @@ class ChapterAccessError(RuntimeError):
     """Raised when a chapter is locked or requires VIP/subscription access."""
 
 
+class ChapterObfuscationError(RuntimeError):
+    """Raised when Qidian serves content that requires font/OCR decoding."""
+
+
+class QidianCaptchaError(RuntimeError):
+    """Raised when Qidian returns its Tencent CAPTCHA instead of a page."""
+
+
+def _assert_not_captcha(html: str) -> None:
+    markers = ("ssl.captcha.qq.com/TCaptcha.js", "new TencentCaptcha(", "__captcha")
+    if any(marker in html for marker in markers):
+        raise QidianCaptchaError(
+            "Qidian returned a Tencent CAPTCHA instead of the requested page. "
+            "Open Qidian in a regular browser on the same network, complete the "
+            "challenge, then copy fresh cookies and try again later."
+        )
+
+
 def infer_book_id(url: str) -> str:
     parsed = urlparse(url)
     netloc = parsed.netloc.lower()
@@ -129,6 +147,7 @@ def _fetch_catalog(ctx, book_id: str) -> list[tuple[str, str, bool]]:
 
 
 def extract_book_info(html: str) -> tuple[str, str | None]:
+    _assert_not_captcha(html)
     soup = BeautifulSoup(html, "html.parser")
 
     title = ""
@@ -196,6 +215,7 @@ def _assert_chapter_accessible(soup: BeautifulSoup, fallback_title: str) -> None
 
 
 def extract_chapter_text(html: str, fallback_title: str) -> tuple[str, str]:
+    _assert_not_captcha(html)
     soup = BeautifulSoup(html, "html.parser")
 
     _assert_chapter_accessible(soup, fallback_title)
@@ -213,6 +233,18 @@ def extract_chapter_text(html: str, fallback_title: str) -> tuple[str, str]:
     content_node = print_div.select_one("main.content") if print_div else None
     if content_node is None:
         raise RuntimeError(f"Could not find chapter content for: {fallback_title}")
+
+    # Paid chapters may be readable in the browser but deliberately contain
+    # shuffled elements, decoy characters and custom-font glyphs in the DOM.
+    # BeautifulSoup/get_text cannot recover what those glyphs look like.  Do
+    # not silently persist that poisoned text as if it were valid Chinese.
+    classes = set(content_node.get("class", []))
+    if "r-font-encrypt" in classes:
+        raise ChapterObfuscationError(
+            f"Chapter '{fallback_title}' uses Qidian's protected-font format. "
+            "Its DOM text is intentionally corrupted and requires glyph OCR; "
+            "this scraper cannot safely extract it yet."
+        )
 
     for tag in content_node.find_all(["script", "style", "aside"]):
         tag.decompose()
