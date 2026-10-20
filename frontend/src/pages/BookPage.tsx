@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { Link, Navigate, useNavigate, useSearchParams } from "react-router-dom";
 import { BookOpen, Download, Library, Trash2 } from "lucide-react";
 import { BookCover } from "@/components/BookCover";
@@ -17,6 +17,7 @@ import {
 import { cn } from "@/lib/utils";
 import { ChaptersTab } from "@/pages/book/ChaptersTab";
 import { SourcesTab } from "@/pages/book/SourcesTab";
+import { BookToolbarSlot } from "@/pages/book/toolbarSlot";
 import { useBook } from "@/state/book";
 import { useLibraryContext } from "@/state/library";
 import type { GlossaryEntry } from "@/types";
@@ -59,29 +60,99 @@ export function BookPage() {
   return (
     <Page className="grid gap-6">
       <BookHero />
-      <nav className="-mb-2 flex gap-1 border-b" aria-label="Book sections">
-        {TABS.map((item) => {
-          const count =
-            item.value === "chapters" ? book.chapters.length : item.value === "glossary" ? book.glossary.length : null;
-          return (
-            <Link
-              key={item.value}
-              to={bookPath(book.novel, item.value)}
-              replace
-              aria-current={tab === item.value ? "page" : undefined}
-              className={cn(
-                "relative -mb-px flex items-center gap-2 border-b-2 border-transparent px-3 pb-3 pt-1 text-sm text-muted-foreground transition-colors hover:text-foreground",
-                tab === item.value && "border-foreground text-foreground"
-              )}
-            >
-              {item.label}
-              {count ? <span className="text-xs tabular-nums text-muted-foreground">{formatInteger(count)}</span> : null}
-            </Link>
-          );
-        })}
-      </nav>
-      {tab === "chapters" ? <ChaptersTab /> : tab === "sources" ? <SourcesTab /> : <GlossaryTab />}
+      <BookSections tab={tab} />
     </Page>
+  );
+}
+
+// Matches the mobile top bar (h-12) the sticky header sits under below md.
+const MOBILE_TOP_BAR = 48;
+
+/** True once the element right above the sticky header has scrolled under it. */
+function useStuck() {
+  const sentinel = useRef<HTMLDivElement>(null);
+  const [stuck, setStuck] = useState(false);
+  useEffect(() => {
+    const element = sentinel.current;
+    if (!element) return;
+    const desktop = window.matchMedia("(min-width: 768px)");
+    let observer: IntersectionObserver | null = null;
+    const observe = () => {
+      observer?.disconnect();
+      const top = desktop.matches ? 0 : MOBILE_TOP_BAR;
+      observer = new IntersectionObserver(
+        ([entry]) => setStuck(!entry.isIntersecting && entry.boundingClientRect.top <= top + 1),
+        { rootMargin: `-${top + 1}px 0px 0px 0px` }
+      );
+      observer.observe(element);
+    };
+    observe();
+    desktop.addEventListener("change", observe);
+    return () => {
+      observer?.disconnect();
+      desktop.removeEventListener("change", observe);
+    };
+  }, []);
+  return { sentinel, stuck };
+}
+
+function BookSections({ tab }: { tab: BookTab }) {
+  const { novel, metadata, chapters, glossary } = useBook();
+  const { sentinel, stuck } = useStuck();
+  const [toolbarSlot, setToolbarSlot] = useState<HTMLDivElement | null>(null);
+  const title = displayTitle(metadata, novel);
+
+  return (
+    <div>
+      <div ref={sentinel} aria-hidden className="h-px" />
+      <div
+        className={cn(
+          "sticky top-12 z-20 -mx-4 bg-background/90 px-4 backdrop-blur-md transition-shadow sm:-mx-8 sm:px-8 md:top-0",
+          stuck && "shadow-[0_10px_20px_-18px_rgba(0,0,0,0.6)]"
+        )}
+      >
+        <div className="flex h-12 items-stretch gap-4 border-b">
+          {stuck && (
+            <button
+              type="button"
+              onClick={() => window.scrollTo({ top: 0, behavior: "smooth" })}
+              className="hidden min-w-0 max-w-72 shrink items-center gap-2.5 duration-200 animate-in fade-in slide-in-from-left-2 md:flex"
+              title="Back to top"
+            >
+              <BookCover url={metadata?.cover_url} title={title} className="h-7 w-5 shrink-0 rounded-[3px]" iconClassName="size-3" />
+              <span className="truncate text-sm font-medium">{title}</span>
+            </button>
+          )}
+          <nav className="scrollbar-thin flex min-w-0 items-stretch gap-1 overflow-x-auto" aria-label="Book sections">
+            {TABS.map((item) => {
+              const count = item.value === "chapters" ? chapters.length : item.value === "glossary" ? glossary.length : null;
+              return (
+                <Link
+                  key={item.value}
+                  to={bookPath(novel, item.value)}
+                  replace
+                  aria-current={tab === item.value ? "page" : undefined}
+                  className={cn(
+                    "relative -mb-px flex shrink-0 items-center gap-2 border-b-2 border-transparent px-3 text-sm text-muted-foreground transition-colors hover:text-foreground",
+                    tab === item.value && "border-foreground text-foreground"
+                  )}
+                >
+                  {item.label}
+                  {count ? <span className="text-xs tabular-nums text-muted-foreground">{formatInteger(count)}</span> : null}
+                </Link>
+              );
+            })}
+          </nav>
+        </div>
+        <div ref={setToolbarSlot} />
+      </div>
+      <BookToolbarSlot.Provider value={toolbarSlot}>
+        {/* The chapters toolbar in the sticky header already pads its bottom. */}
+        <div className={tab === "chapters" ? "pt-1" : "pt-5"}>
+          {tab === "chapters" ? <ChaptersTab /> : tab === "sources" ? <SourcesTab /> : <GlossaryTab />}
+        </div>
+      </BookToolbarSlot.Provider>
+    </div>
   );
 }
 

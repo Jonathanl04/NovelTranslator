@@ -1,10 +1,12 @@
-import { memo, useCallback, useDeferredValue, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useContext, useDeferredValue, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { useNavigate } from "react-router-dom";
 import { Ban, Check, CircleAlert, ListChecks, Loader2, Search, Trash2, WandSparkles } from "lucide-react";
 import { EmptyState, PageSpinner } from "@/components/Page";
 import { Button } from "@/components/ui/button";
 import { chapterNumber, formatInteger, getReadingProgress, readPath } from "@/appUtils";
 import { cn } from "@/lib/utils";
+import { BookToolbarSlot } from "@/pages/book/toolbarSlot";
 import { useBook } from "@/state/book";
 import type { BulkItem, Chapter } from "@/types";
 
@@ -14,6 +16,7 @@ export function ChaptersTab() {
     abortBulkTranslation, deleteChapters,
   } = useBook();
   const navigate = useNavigate();
+  const toolbarSlot = useContext(BookToolbarSlot);
   const [search, setSearch] = useState("");
   const deferredSearch = useDeferredValue(search);
   const { selection, setSelection } = bulk;
@@ -79,8 +82,56 @@ export function ChaptersTab() {
   const selectedCount = selection.size;
   const canTranslate = !busy && selectedCount > 0;
 
+  // Rendered into the book page's sticky header so the actions stay in reach
+  // anywhere in a long list.
+  const toolbar = (
+    <div className="grid gap-2 py-3">
+      <div className="flex flex-wrap items-center gap-2">
+        <div className="relative min-w-0 flex-1 basis-40">
+          <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
+          <input
+            type="search"
+            value={search}
+            placeholder="Search chapters"
+            aria-label="Search chapters"
+            className="h-9 w-full rounded-lg border bg-card pl-9 pr-3 text-sm outline-none placeholder:text-muted-foreground focus:border-ring/50"
+            onChange={(event) => setSearch(event.target.value)}
+          />
+        </div>
+        <div className="flex gap-2">
+          {selectedCount > 0 && (
+            <Button type="button" variant="destructive" size="lg" onClick={onDelete} disabled={busy} title="Delete selected chapters">
+              <Trash2 />
+              <span className="max-sm:sr-only">Delete</span>
+            </Button>
+          )}
+          <Button type="button" variant="outline" size="lg" onClick={() => onTranslate("only")} disabled={!canTranslate} title="Translate with the current glossary">
+            <Check />
+            <span className="max-sm:sr-only">Translate Only</span>
+          </Button>
+          <Button type="button" size="lg" onClick={() => onTranslate("full")} disabled={!canTranslate} title="Update the glossary, then translate">
+            <WandSparkles />
+            <span className="max-sm:sr-only">Translate + Glossary</span>
+          </Button>
+        </div>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-x-1 gap-y-1 text-xs text-muted-foreground">
+        <span className="mr-1">
+          {selectedCount > 0 ? `${formatInteger(selectedCount)} selected` : `${formatInteger(translatedCount)} of ${formatInteger(chapters.length)} translated`}
+          {" · "}Select
+        </span>
+        <SelectChip onClick={selectUntranslated} disabled={busy || translatedCount === chapters.length}>Untranslated</SelectChip>
+        <SelectChip onClick={selectFromLastRead} disabled={busy || !lastRead}>From last read</SelectChip>
+        <SelectChip onClick={() => setSelection(new Set())} disabled={busy || selectedCount === 0}>Clear</SelectChip>
+        <span className="ml-auto hidden sm:inline">Shift-click to select a range</span>
+      </div>
+    </div>
+  );
+
   return (
     <div className="grid gap-3">
+      {toolbarSlot ? createPortal(toolbar, toolbarSlot) : toolbar}
       {chapterItems.length > 0 && (queueActive || counts.failed > 0) && (
         <div className="grid gap-2 rounded-lg border bg-card px-3.5 py-3 text-sm">
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
@@ -111,47 +162,6 @@ export function ChaptersTab() {
           </div>
         </div>
       )}
-
-      <div className="flex flex-wrap items-center gap-2">
-        <div className="relative min-w-0 flex-1 basis-56">
-          <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
-          <input
-            type="search"
-            value={search}
-            placeholder="Search chapters"
-            aria-label="Search chapters"
-            className="h-9 w-full rounded-lg border bg-card pl-9 pr-3 text-sm outline-none placeholder:text-muted-foreground focus:border-ring/50"
-            onChange={(event) => setSearch(event.target.value)}
-          />
-        </div>
-        <div className="flex flex-wrap gap-2">
-          {selectedCount > 0 && (
-            <Button type="button" variant="destructive" size="lg" onClick={onDelete} disabled={busy}>
-              <Trash2 />
-              Delete
-            </Button>
-          )}
-          <Button type="button" variant="outline" size="lg" onClick={() => onTranslate("only")} disabled={!canTranslate}>
-            <Check />
-            Translate Only
-          </Button>
-          <Button type="button" size="lg" onClick={() => onTranslate("full")} disabled={!canTranslate}>
-            <WandSparkles />
-            Translate + Glossary
-          </Button>
-        </div>
-      </div>
-
-      <div className="flex flex-wrap items-center gap-x-1 gap-y-1 text-xs text-muted-foreground">
-        <span className="mr-1">
-          {selectedCount > 0 ? `${formatInteger(selectedCount)} selected` : `${formatInteger(translatedCount)} of ${formatInteger(chapters.length)} translated`}
-          {" · "}Select
-        </span>
-        <SelectChip onClick={selectUntranslated} disabled={busy || translatedCount === chapters.length}>Untranslated</SelectChip>
-        <SelectChip onClick={selectFromLastRead} disabled={busy || !lastRead}>From last read</SelectChip>
-        <SelectChip onClick={() => setSelection(new Set())} disabled={busy || selectedCount === 0}>Clear</SelectChip>
-        <span className="ml-auto hidden sm:inline">Shift-click to select a range</span>
-      </div>
 
       <div className="overflow-hidden rounded-xl border bg-card">
         {visibleChapters.map((chapter, index) => (
