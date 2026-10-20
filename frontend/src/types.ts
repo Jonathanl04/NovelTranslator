@@ -144,13 +144,15 @@ export type ScrapeResult = {
 
 export type ScrapeState = {
   running: boolean;
-  stage: "idle" | "queued" | "fetching" | "downloading" | "done" | "failed";
+  stage: "idle" | "queued" | "fetching" | "downloading" | "done" | "failed" | "cancelled";
   current: number;
   total: number;
   message: string;
   novel: string;
   result: ScrapeResult | null;
   error: string;
+  /** A cancel was requested; the job stops after the chapter in progress. */
+  cancelling: boolean;
 };
 
 export type UsageBucket = {

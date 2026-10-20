@@ -174,7 +174,7 @@ const RecentBooks = memo(function RecentBooks({ compact }: { compact: boolean })
 });
 
 function ActiveJobs({ compact }: { compact: boolean }) {
-  const { scrapeState, metadataByName } = useLibraryContext();
+  const { cancelScrape, scrapeState, metadataByName } = useLibraryContext();
   const { novel, queueActive, bulk, metadata } = useBook();
   const chapterItems = bulk.items.filter((item) => item.mode !== "name");
   const translatedItems = chapterItems.filter((item) => item.status === "done" || item.status === "failed").length;
@@ -187,11 +187,12 @@ function ActiveJobs({ compact }: { compact: boolean }) {
         <JobCard
           to={scrapeState.novel ? bookPath(scrapeState.novel, "sources") : "/"}
           icon={Download}
-          label="Downloading"
+          label={scrapeState.cancelling ? "Cancelling" : "Downloading"}
           detail={scrapeState.novel ? displayTitle(metadataByName[scrapeState.novel], scrapeState.novel) : scrapeState.message || "Starting..."}
           current={scrapeState.current}
           total={scrapeState.total}
           compact={compact}
+          cancel={{ label: "Cancel download", pending: scrapeState.cancelling, onCancel: cancelScrape }}
         />
       )}
       {showTranslation && (
@@ -217,6 +218,7 @@ function JobCard({
   current,
   total,
   compact,
+  cancel,
 }: {
   to: string;
   icon: ComponentType<{ className?: string }>;
@@ -225,6 +227,7 @@ function JobCard({
   current: number;
   total: number;
   compact: boolean;
+  cancel?: { label: string; pending: boolean; onCancel: () => void };
 }) {
   const percent = total > 0 ? Math.min(100, Math.round((current / total) * 100)) : 0;
   if (compact) {
@@ -234,19 +237,32 @@ function JobCard({
       </Link>
     );
   }
+  // The link stretches over the whole card; the cancel button sits above it.
   return (
-    <Link to={to} className="grid gap-1.5 rounded-lg border border-sidebar-border bg-card/60 p-2.5 text-xs hover:bg-sidebar-accent">
+    <div className="relative grid gap-1.5 rounded-lg border border-sidebar-border bg-card/60 p-2.5 text-xs hover:bg-sidebar-accent">
       <div className="flex items-center gap-1.5 font-medium">
         <Icon className="size-3.5 text-muted-foreground" />
-        <span>{label}</span>
+        <Link to={to} className="after:absolute after:inset-0 after:rounded-lg">{label}</Link>
         <span className="ml-auto tabular-nums text-muted-foreground">
           {total > 0 ? `${current}/${total}` : <Loader2 className="size-3 animate-spin" />}
         </span>
+        {cancel && (
+          <button
+            type="button"
+            onClick={cancel.onCancel}
+            disabled={cancel.pending}
+            className="relative z-10 -my-1 -mr-1 grid size-5 place-items-center rounded text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-40"
+            aria-label={cancel.label}
+            title={cancel.label}
+          >
+            <X className="size-3.5" />
+          </button>
+        )}
       </div>
       <div className="truncate text-muted-foreground">{detail}</div>
       <div className="h-1 overflow-hidden rounded-full bg-muted">
         <div className="h-full rounded-full bg-foreground/70 transition-[width] duration-500" style={{ width: `${total > 0 ? percent : 8}%` }} />
       </div>
-    </Link>
+    </div>
   );
 }

@@ -14,6 +14,7 @@ const emptyScrapeState: ScrapeState = {
   novel: "",
   result: null,
   error: "",
+  cancelling: false,
 };
 
 export type ScrapeRequest = { url: string; start: number; end: number; novel?: string; chapter_offset?: number };
@@ -112,6 +113,15 @@ export function useLibrary(onStatus: (message: string, isError?: boolean) => voi
       onStatus(scrapeState.message || scrapeState.error, true);
       return;
     }
+    if (scrapeState.stage === "cancelled") {
+      const key = `cancelled:${scrapeState.novel}:${scrapeState.current}`;
+      if (handledScrapeResult.current === key) return;
+      handledScrapeResult.current = key;
+      refresh()
+        .then(() => onStatus(scrapeState.message || "Download cancelled."))
+        .catch((error) => onStatus(errorMessage(error), true));
+      return;
+    }
     const result = scrapeState.result;
     if (scrapeState.stage !== "done" || !result) return;
     const key = `${result.novel}:${result.chapter_count}:${result.files.join("|")}`;
@@ -133,6 +143,11 @@ export function useLibrary(onStatus: (message: string, isError?: boolean) => voi
       return false;
     }
   }, [onStatus, scrapeState.running]);
+
+  const cancelScrape = useCallback(async () => {
+    try { setScrapeState(await api.cancelScrape()); }
+    catch (error) { onStatus(errorMessage(error), true); }
+  }, [onStatus]);
 
   const touchRecent = useCallback((name: string) => {
     setRecent((current) => (current[0] === name ? current : pushRecentBook(name)));
@@ -172,10 +187,10 @@ export function useLibrary(onStatus: (message: string, isError?: boolean) => voi
   const recentBooks = useMemo(() => recent.filter((name) => name in metadataByName), [metadataByName, recent]);
 
   return useMemo(() => ({
-    deleteBook, loaded, loadMetadata, logoutQidian, metadataByName, novels, qidianAuth, recentBooks, refresh,
+    cancelScrape, deleteBook, loaded, loadMetadata, logoutQidian, metadataByName, novels, qidianAuth, recentBooks, refresh,
     runScrape, saveQidianCookies, scrapeState, touchRecent,
   }), [
-    deleteBook, loaded, loadMetadata, logoutQidian, metadataByName, novels, qidianAuth, recentBooks, refresh,
+    cancelScrape, deleteBook, loaded, loadMetadata, logoutQidian, metadataByName, novels, qidianAuth, recentBooks, refresh,
     runScrape, saveQidianCookies, scrapeState, touchRecent,
   ]);
 }

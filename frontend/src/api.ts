@@ -106,6 +106,7 @@ export const api = {
       body: JSON.stringify(payload),
     }),
   scrapeState: () => request<ScrapeState>("/api/scrape"),
+  cancelScrape: () => request<ScrapeState>("/api/scrape/cancel", { method: "POST" }),
   chapter: (novel: string, file: string) =>
     request<ChapterDetail>(
       `/api/chapter?novel=${encodeURIComponent(novel)}&file=${encodeURIComponent(file)}`

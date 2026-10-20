@@ -128,7 +128,7 @@ export function BookProvider({ novel, children }: { novel: string; children: Rea
 
   // Show chapters as a download into this book saves them.
   const scrapeTarget = scrapeState.novel || scrapeState.result?.novel || "";
-  const scrapeSaved = scrapeState.stage === "done" ? -1 : scrapeState.current;
+  const scrapeSaved = scrapeState.stage === "done" ? -1 : scrapeState.stage === "cancelled" ? -2 : scrapeState.current;
   useEffect(() => {
     if (scrapeTarget !== novelRef.current || scrapeSaved === 0) return;
     reloadChapters().catch(() => undefined);

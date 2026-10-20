@@ -1,20 +1,38 @@
 import { Link } from "react-router-dom";
-import { CircleAlert, CircleCheck, Loader2 } from "lucide-react";
+import { Ban, CircleAlert, CircleCheck, Loader2, X } from "lucide-react";
+import { Button } from "@/components/ui/button";
 import { bookPath, formatInteger } from "@/appUtils";
 import { cn } from "@/lib/utils";
 import type { ScrapeState } from "@/types";
 
 /** Live status of the server's single download job. */
-export function ScrapeProgress({ state, className }: { state: ScrapeState; className?: string }) {
-  if (!state.running && state.stage !== "done" && state.stage !== "failed") return null;
+export function ScrapeProgress({
+  state,
+  onCancel,
+  className,
+}: {
+  state: ScrapeState;
+  onCancel?: () => void;
+  className?: string;
+}) {
+  if (!state.running && state.stage !== "done" && state.stage !== "failed" && state.stage !== "cancelled") return null;
   const failed = state.stage === "failed";
+  const cancelled = state.stage === "cancelled";
   const percent = state.total > 0 ? Math.min(100, Math.round((state.current / state.total) * 100)) : 0;
-  const Icon = state.running ? Loader2 : failed ? CircleAlert : CircleCheck;
+  const Icon = state.running ? Loader2 : failed ? CircleAlert : cancelled ? Ban : CircleCheck;
 
   return (
     <div className={cn("grid gap-2 rounded-lg border bg-card px-3.5 py-3 text-sm", className)}>
       <div className="flex items-center gap-2">
-        <Icon className={cn("size-4 shrink-0", state.running && "animate-spin text-muted-foreground", failed && "text-destructive", state.stage === "done" && "text-success")} />
+        <Icon
+          className={cn(
+            "size-4 shrink-0",
+            (state.running || cancelled) && "text-muted-foreground",
+            state.running && "animate-spin",
+            failed && "text-destructive",
+            state.stage === "done" && "text-success"
+          )}
+        />
         <span className={cn("min-w-0 flex-1 truncate", failed && "text-destructive")} title={state.message}>
           {state.message || state.stage}
         </span>
@@ -23,8 +41,14 @@ export function ScrapeProgress({ state, className }: { state: ScrapeState; class
             {formatInteger(state.current)} / {formatInteger(state.total)}
           </span>
         )}
-        {state.stage === "done" && state.result && (
-          <Link to={bookPath(state.result.novel)} className="shrink-0 text-xs font-medium underline-offset-4 hover:underline">
+        {state.running && onCancel && (
+          <Button type="button" variant="ghost" size="sm" className="-my-1 shrink-0" disabled={state.cancelling} onClick={onCancel}>
+            <X />
+            {state.cancelling ? "Cancelling" : "Cancel"}
+          </Button>
+        )}
+        {!state.running && (state.stage === "done" || cancelled) && (state.result?.novel || state.novel) && (
+          <Link to={bookPath(state.result?.novel || state.novel)} className="shrink-0 text-xs font-medium underline-offset-4 hover:underline">
             Open book
           </Link>
         )}

@@ -54,6 +54,7 @@ from .usage import current_usage, reset_usage
 
 
 scrape_lock = threading.Lock()
+scrape_cancel = threading.Event()
 scrape_state: dict[str, Any] = {
     "running": False,
     "stage": "idle",
@@ -63,7 +64,12 @@ scrape_state: dict[str, Any] = {
     "novel": "",
     "result": None,
     "error": "",
+    "cancelling": False,
 }
+
+
+class ScrapeCancelled(Exception):
+    """Raised from a downloader's progress callback to stop between chapters."""
 
 IMMUTABLE_CACHE = "public, max-age=31536000, immutable"
 COMPRESSIBLE_TYPES = ("application/json", "application/javascript", "text/", "image/svg+xml")
@@ -213,6 +219,9 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if parsed.path == "/api/scrape":
                 self.handle_scrape(method)
+                return
+            if method == "POST" and parsed.path == "/api/scrape/cancel":
+                self.handle_scrape_cancel()
                 return
             if parsed.path == "/api/qidian-auth":
                 self.handle_qidian_auth(method)
@@ -406,14 +415,20 @@ class Handler(BaseHTTPRequestHandler):
                     "novel": novel or "",
                     "result": None,
                     "error": "",
+                    "cancelling": False,
                 }
             )
+            scrape_cancel.clear()
 
         def update_progress(progress: dict[str, object]) -> None:
             with scrape_lock:
                 scrape_state.update(progress)
                 scrape_state["running"] = True
                 scrape_state["error"] = ""
+            # Every downloader reports progress before and after each chapter,
+            # so a requested cancel takes effect here, once the count is current.
+            if scrape_cancel.is_set():
+                raise ScrapeCancelled()
 
         def worker() -> None:
             try:
@@ -438,6 +453,27 @@ class Handler(BaseHTTPRequestHandler):
                             "novel": result["novel"],
                             "result": result,
                             "error": "",
+                            "cancelling": False,
+                        }
+                    )
+            except ScrapeCancelled:
+                with scrape_lock:
+                    saved_novel = str(scrape_state.get("novel") or "")
+                    saved = int(scrape_state.get("current") or 0)
+                if saved_novel:
+                    try:
+                        rebuild_chapter_manifest(saved_novel)
+                    except AppError:
+                        pass
+                with scrape_lock:
+                    scrape_state.update(
+                        {
+                            "running": False,
+                            "stage": "cancelled",
+                            "message": f"Download cancelled. {saved} {'chapter was' if saved == 1 else 'chapters were'} saved.",
+                            "result": None,
+                            "error": "",
+                            "cancelling": False,
                         }
                     )
             except Exception as exc:
@@ -449,11 +485,20 @@ class Handler(BaseHTTPRequestHandler):
                             "message": f"Scrape failed: {exc}",
                             "result": None,
                             "error": str(exc),
+                            "cancelling": False,
                         }
                     )
 
         threading.Thread(target=worker, daemon=True).start()
         with scrape_lock:
+            self.json(dict(scrape_state))
+
+    def handle_scrape_cancel(self) -> None:
+        with scrape_lock:
+            if scrape_state["running"]:
+                scrape_cancel.set()
+                scrape_state["cancelling"] = True
+                scrape_state["message"] = "Cancelling after the current chapter..."
             self.json(dict(scrape_state))
 
     def handle_novel_source(self) -> None:

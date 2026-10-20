@@ -182,7 +182,7 @@ export function SourcesTab() {
         {(sourceHost(changing ? newUrlTrimmed : sourceUrl) === "qidian.com") && (
           <QidianLoginPanel auth={library.qidianAuth} onSaveCookies={library.saveQidianCookies} onLogout={library.logoutQidian} />
         )}
-        {scrapeForThisBook && <ScrapeProgress state={library.scrapeState} />}
+        {scrapeForThisBook && <ScrapeProgress state={library.scrapeState} onCancel={library.cancelScrape} />}
       </div>
 
       <aside className="grid content-start gap-2">

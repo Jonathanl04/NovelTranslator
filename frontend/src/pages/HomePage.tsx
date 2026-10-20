@@ -143,7 +143,7 @@ export function HomePage() {
         {sourceHost(trimmedUrl) === "qidian.com" && (
           <QidianLoginPanel auth={library.qidianAuth} onSaveCookies={library.saveQidianCookies} onLogout={library.logoutQidian} />
         )}
-        <ScrapeProgress state={library.scrapeState} />
+        <ScrapeProgress state={library.scrapeState} onCancel={library.cancelScrape} />
       </div>
 
       <ContinueReading />
