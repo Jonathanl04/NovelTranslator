@@ -502,7 +502,7 @@ class TranslatorAppTests(unittest.TestCase):
             self.assertEqual(app.cover_path("Book One", output), novel_dir / "cover.jpg")
             self.assertEqual(metadata["name"], "Book One")
             self.assertEqual(metadata["translated_name"], "Book One")
-            self.assertEqual(metadata["cover_url"], "/api/cover?novel=Book%20One")
+            self.assertRegex(metadata["cover_url"], r"^/api/cover\?novel=Book%20One&v=\d+$")
             self.assertEqual(metadata["source_url"], "https://uukanshu.cc/book/26855/")
 
     def test_library_metadata_returns_all_books_in_one_payload(self) -> None:
@@ -520,9 +520,9 @@ class TranslatorAppTests(unittest.TestCase):
             self.assertEqual(set(library["metadata"]), {"Book One", "Book Two"})
             self.assertEqual(library["metadata"]["Book One"]["translated_name"], "Book One")
             self.assertIsNone(library["metadata"]["Book One"]["cover_url"])
-            self.assertEqual(
+            self.assertRegex(
                 library["metadata"]["Book Two"]["cover_url"],
-                "/api/cover?novel=Book%20Two",
+                r"^/api/cover\?novel=Book%20Two&v=\d+$",
             )
 
     def test_library_uses_batch_metadata_with_retries(self) -> None:
@@ -1391,7 +1391,7 @@ class TranslatorAppTests(unittest.TestCase):
 
     def test_loading_a_book_clears_stale_chapters_before_requesting_new_ones(self) -> None:
         app_source = (
-            Path(__file__).resolve().parents[1] / "frontend" / "src" / "App.tsx"
+            Path(__file__).resolve().parents[1] / "frontend" / "src" / "state" / "book.tsx"
         ).read_text(encoding="utf-8")
         load_start = app_source.index("const loadChapters")
         request_start = app_source.index("await api.chapters(nextNovel)", load_start)
@@ -1419,7 +1419,10 @@ class TranslatorAppTests(unittest.TestCase):
         server_source = (root / "novel_translator" / "server.py").read_text(encoding="utf-8")
 
         self.assertIn("Source URL", app_source)
-        self.assertIn("Use Link", app_source)
+        self.assertIn("Change source", app_source)
+        self.assertIn("api.setNovelSource", app_source)
+        self.assertIn("/api/novel/source", api_source)
+        self.assertIn('parsed.path == "/api/novel/source"', server_source)
         self.assertIn("scrapeState", app_source)
         self.assertIn("api.scrape", app_source)
         self.assertIn("api.scrapeState", app_source)
@@ -1449,21 +1452,21 @@ class TranslatorAppTests(unittest.TestCase):
     def test_settings_page_owns_key_and_models(self) -> None:
         root = Path(__file__).resolve().parents[1]
         app_source = frontend_source()
-        translate_source = (root / "frontend" / "src" / "pages" / "TranslatePage.tsx").read_text(
+        reader_source = (root / "frontend" / "src" / "pages" / "ReaderPage.tsx").read_text(
             encoding="utf-8"
         )
         glossary_source = (root / "frontend" / "src" / "pages" / "GlossaryPage.tsx").read_text(
             encoding="utf-8"
         )
 
-        self.assertIn('pathname === "/settings"', app_source)
+        self.assertIn('path="settings"', app_source)
         self.assertIn("SettingsPage", app_source)
         self.assertIn("openrouter_api_key", app_source)
         self.assertNotIn("nvidia_api_key", app_source)
         self.assertIn("translation_provider", app_source)
         self.assertIn("glossary_provider", app_source)
         self.assertIn("added_models", app_source)
-        self.assertNotIn("ModelSelect", translate_source)
+        self.assertNotIn("ModelSelect", reader_source)
         self.assertNotIn("OpenRouter API key", glossary_source)
 
     def test_single_translation_uses_persisted_queue_and_progress_status(self) -> None:

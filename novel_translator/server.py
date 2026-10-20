@@ -1,4 +1,5 @@
 import argparse
+import gzip
 import json
 import mimetypes
 import os
@@ -14,6 +15,7 @@ from scraper.download_bookto import download_range as download_bookto_range, is_
 from scraper.download_qidian import download_range as download_qidian_range
 from scraper.download_twkan import download_range as download_twkan_range
 from scraper.download_uukanshu import download_range as download_uukanshu_range
+from scraper.library import save_source_url
 
 from . import settings
 from .bulk_translate import (
@@ -31,6 +33,7 @@ from .chapters import (
     novel_metadata,
     read_chapter,
     rebuild_chapter_manifest,
+    safe_segment,
 )
 from .config import load_config, mask_key, public_config, save_config
 from .codex_backend import (
@@ -61,8 +64,51 @@ scrape_state: dict[str, Any] = {
     "error": "",
 }
 
+IMMUTABLE_CACHE = "public, max-age=31536000, immutable"
+COMPRESSIBLE_TYPES = ("application/json", "application/javascript", "text/", "image/svg+xml")
+MIN_COMPRESS_BYTES = 1024
+_gzip_cache: dict[Path, tuple[int, bytes]] = {}
+_gzip_cache_lock = threading.Lock()
+
+
+def downloader_for_url(url: str):
+    host = urllib.parse.urlparse(url).netloc.lower()
+    if host in {"69shuba.com", "www.69shuba.com"}:
+        return download_69shuba_range
+    if is_bookto_host(host):
+        return download_bookto_range
+    if host in {"uukanshu.cc", "www.uukanshu.cc"}:
+        return download_uukanshu_range
+    if host in {"twkan.com", "www.twkan.com"}:
+        return download_twkan_range
+    if host in {"qidian.com", "www.qidian.com"}:
+        return download_qidian_range
+    raise AppError(
+        "Supported scraper URLs are 69shuba.com, numbered Bookto domains, uukanshu.cc, twkan.com, and qidian.com."
+    )
+
+
+def existing_novel(novel: str) -> str:
+    safe_novel = safe_segment(novel, "novel")
+    if not (settings.OUTPUT_ROOT / safe_novel / "source").is_dir():
+        raise AppError("Novel not found.", 404)
+    return safe_novel
+
+
+def int_field(data: dict[str, Any], key: str, default: int = 0) -> int:
+    value = data.get(key, default)
+    if value is None or value == "":
+        return default
+    try:
+        return int(value)
+    except (TypeError, ValueError) as exc:
+        raise AppError(f"{key} must be a whole number.") from exc
+
 
 class Handler(BaseHTTPRequestHandler):
+    # Keep-alive saves a TCP (and, behind a proxy, TLS) handshake per request.
+    protocol_version = "HTTP/1.1"
+
     def do_GET(self) -> None:
         self.route("GET")
 
@@ -76,6 +122,16 @@ class Handler(BaseHTTPRequestHandler):
         return
 
     def route(self, method: str) -> None:
+        self._body_read = False
+        try:
+            self.dispatch(method)
+        finally:
+            if not self._body_read:
+                length = int(self.headers.get("Content-Length", "0") or 0)
+                if length:
+                    self.rfile.read(length)
+
+    def dispatch(self, method: str) -> None:
         parsed = urllib.parse.urlparse(self.path)
         try:
             if method == "GET" and not parsed.path.startswith("/api/"):
@@ -131,12 +187,15 @@ class Handler(BaseHTTPRequestHandler):
                     self.json(delete_novel(first(query, "novel")))
                     return
                 raise AppError("Method not allowed.", 405)
+            if method == "POST" and parsed.path == "/api/novel/source":
+                self.handle_novel_source()
+                return
             if method == "GET" and parsed.path == "/api/cover":
                 query = urllib.parse.parse_qs(parsed.query)
                 path = cover_path(first(query, "novel"))
                 if path is None:
                     raise AppError("Cover not found.", 404)
-                self.static_file(path)
+                self.static_file(path, IMMUTABLE_CACHE if first(query, "v") else None)
                 return
             if method == "GET" and parsed.path == "/api/export/epub":
                 query = urllib.parse.parse_qs(parsed.query)
@@ -319,22 +378,14 @@ class Handler(BaseHTTPRequestHandler):
             raise AppError("url is required.")
         if start < 1 or end < start:
             raise AppError("Invalid chapter range: start must be >= 1 and end must be >= start.")
-
-        host = urllib.parse.urlparse(url).netloc.lower()
-        if host in {"69shuba.com", "www.69shuba.com"}:
-            downloader = download_69shuba_range
-        elif is_bookto_host(host):
-            downloader = download_bookto_range
-        elif host in {"uukanshu.cc", "www.uukanshu.cc"}:
-            downloader = download_uukanshu_range
-        elif host in {"twkan.com", "www.twkan.com"}:
-            downloader = download_twkan_range
-        elif host in {"qidian.com", "www.qidian.com"}:
-            downloader = download_qidian_range
-        else:
-            raise AppError(
-                "Supported scraper URLs are 69shuba.com, numbered Bookto domains, uukanshu.cc, twkan.com, and qidian.com."
-            )
+        # Optionally download into an existing book, e.g. after switching its
+        # source; book chapter = source chapter + chapter_offset.
+        novel = str(data.get("novel", "") or "").strip()
+        novel = existing_novel(novel) if novel else None
+        chapter_offset = int_field(data, "chapter_offset")
+        if start + chapter_offset < 1:
+            raise AppError("Chapter offset would number chapters below 1.")
+        downloader = downloader_for_url(url)
 
         with scrape_lock:
             if scrape_state["running"]:
@@ -346,7 +397,7 @@ class Handler(BaseHTTPRequestHandler):
                     "current": 0,
                     "total": max(0, end - start + 1),
                     "message": "Starting scrape...",
-                    "novel": "",
+                    "novel": novel or "",
                     "result": None,
                     "error": "",
                 }
@@ -360,7 +411,15 @@ class Handler(BaseHTTPRequestHandler):
 
         def worker() -> None:
             try:
-                result = downloader(url, start, end, settings.OUTPUT_ROOT, update_progress)
+                result = downloader(
+                    url,
+                    start,
+                    end,
+                    settings.OUTPUT_ROOT,
+                    update_progress,
+                    novel=novel,
+                    chapter_offset=chapter_offset,
+                )
                 rebuild_chapter_manifest(result["novel"])
                 with scrape_lock:
                     scrape_state.update(
@@ -391,9 +450,30 @@ class Handler(BaseHTTPRequestHandler):
         with scrape_lock:
             self.json(dict(scrape_state))
 
+    def handle_novel_source(self) -> None:
+        data = self.body_json()
+        novel = existing_novel(str(data.get("novel", "")))
+        url = str(data.get("url", "")).strip()
+        if not url:
+            raise AppError("url is required.")
+        downloader_for_url(url)
+        chapter_offset = int_field(data, "chapter_offset")
+        since_chapter = int_field(data, "since_chapter", 1)
+        if since_chapter < 1 or since_chapter - chapter_offset < 1:
+            raise AppError("The new source must start at chapter 1 or later.")
+        save_source_url(
+            settings.OUTPUT_ROOT / novel / "source",
+            novel,
+            url,
+            chapter_offset,
+            since_chapter=since_chapter,
+        )
+        self.json(novel_metadata(novel))
+
     def body_json(self) -> dict[str, Any]:
         length = int(self.headers.get("Content-Length", "0"))
         raw = self.rfile.read(length).decode("utf-8") if length else "{}"
+        self._body_read = True
         try:
             data = json.loads(raw)
         except json.JSONDecodeError as exc:
@@ -404,9 +484,37 @@ class Handler(BaseHTTPRequestHandler):
 
     def json(self, data: Any, status: int = 200) -> None:
         raw = json.dumps(data, ensure_ascii=False).encode("utf-8")
+        self.send_body(raw, "application/json; charset=utf-8", status=status)
+
+    def accepts_gzip(self) -> bool:
+        return "gzip" in self.headers.get("Accept-Encoding", "")
+
+    def send_body(
+        self,
+        raw: bytes,
+        content_type: str,
+        *,
+        status: int = 200,
+        cache_control: str | None = None,
+        gzipped: bytes | None = None,
+    ) -> None:
+        compress = (
+            content_type.startswith(COMPRESSIBLE_TYPES)
+            and len(raw) >= MIN_COMPRESS_BYTES
+            and self.accepts_gzip()
+        )
+        if compress:
+            raw = gzipped if gzipped is not None else gzip.compress(raw, compresslevel=5)
         self.send_response(status)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.no_cache_headers()
+        self.send_header("Content-Type", content_type)
+        if compress:
+            self.send_header("Content-Encoding", "gzip")
+        if content_type.startswith(COMPRESSIBLE_TYPES):
+            self.send_header("Vary", "Accept-Encoding")
+        if cache_control:
+            self.send_header("Cache-Control", cache_control)
+        else:
+            self.no_cache_headers()
         self.send_header("Content-Length", str(len(raw)))
         self.end_headers()
         self.wfile.write(raw)
@@ -420,17 +528,19 @@ class Handler(BaseHTTPRequestHandler):
             target = settings.FRONTEND_DIST / "index.html"
         if not target.resolve().is_relative_to(settings.FRONTEND_DIST.resolve()):
             raise AppError("Not found.", 404)
-        self.static_file(target)
+        # Vite fingerprints everything under assets/, so it never changes in place.
+        hashed = relative.startswith("assets/") and target.name != "index.html"
+        self.static_file(target, IMMUTABLE_CACHE if hashed else None, cache_gzip=hashed)
 
-    def static_file(self, path: Path) -> None:
+    def static_file(self, path: Path, cache_control: str | None = None, cache_gzip: bool = False) -> None:
         content_type = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
+        if content_type in {"application/javascript", "text/javascript", "text/css", "text/html"}:
+            content_type += "; charset=utf-8"
         raw = path.read_bytes()
-        self.send_response(200)
-        self.send_header("Content-Type", content_type)
-        self.no_cache_headers()
-        self.send_header("Content-Length", str(len(raw)))
-        self.end_headers()
-        self.wfile.write(raw)
+        gzipped = None
+        if cache_gzip and self.accepts_gzip() and content_type.startswith(COMPRESSIBLE_TYPES):
+            gzipped = cached_gzip(path, raw)
+        self.send_body(raw, content_type, cache_control=cache_control, gzipped=gzipped)
 
     def download(self, raw: bytes, filename: str, content_type: str) -> None:
         encoded = urllib.parse.quote(filename)
@@ -449,6 +559,18 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store, max-age=0")
         self.send_header("Pragma", "no-cache")
         self.send_header("Expires", "0")
+
+
+def cached_gzip(path: Path, raw: bytes) -> bytes:
+    mtime = path.stat().st_mtime_ns
+    with _gzip_cache_lock:
+        cached = _gzip_cache.get(path)
+        if cached and cached[0] == mtime:
+            return cached[1]
+    compressed = gzip.compress(raw, compresslevel=9)
+    with _gzip_cache_lock:
+        _gzip_cache[path] = (mtime, compressed)
+    return compressed
 
 
 def first(query: dict[str, list[str]], key: str) -> str:

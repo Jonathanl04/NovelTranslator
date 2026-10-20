@@ -1,4 +1,7 @@
+import { formatInteger } from "@/appUtils";
 import type { UsageBucket } from "@/types";
+
+export { formatInteger };
 
 export const emptyUsageBucket: UsageBucket = {
   prompt_cache_hit_tokens: 0,
@@ -33,9 +36,6 @@ export function UsageSummary({ usage }: { usage: UsageBucket }) {
   );
 }
 
-export function formatInteger(value: number) {
-  return new Intl.NumberFormat().format(value);
-}
 
 function formatUsd(value: number) {
   return new Intl.NumberFormat(undefined, {

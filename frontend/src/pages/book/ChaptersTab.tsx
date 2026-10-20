@@ -1,0 +1,237 @@
+import { memo, useCallback, useDeferredValue, useMemo, useRef, useState } from "react";
+import { useNavigate } from "react-router-dom";
+import { Ban, Check, CircleAlert, ListChecks, Loader2, Search, WandSparkles } from "lucide-react";
+import { EmptyState, PageSpinner } from "@/components/Page";
+import { Button } from "@/components/ui/button";
+import { chapterNumber, formatInteger, getReadingProgress, readPath } from "@/appUtils";
+import { cn } from "@/lib/utils";
+import { useBook } from "@/state/book";
+import type { BulkItem, Chapter } from "@/types";
+
+export function ChaptersTab() {
+  const { novel, chapters, chaptersLoaded, translatedCount, bulk, busy, queueActive, counts, itemByFile, runTranslate, abortBulkTranslation } =
+    useBook();
+  const navigate = useNavigate();
+  const [search, setSearch] = useState("");
+  const deferredSearch = useDeferredValue(search);
+  const { selection, setSelection } = bulk;
+  const lastClicked = useRef<number | null>(null);
+  const lastRead = getReadingProgress(novel)?.chapter;
+
+  const visibleChapters = useMemo(() => {
+    const query = deferredSearch.trim().toLocaleLowerCase();
+    if (!query) return chapters;
+    return chapters.filter((chapter) => `${chapter.title} ${chapter.filename}`.toLocaleLowerCase().includes(query));
+  }, [chapters, deferredSearch]);
+
+  const visibleRef = useRef(visibleChapters);
+  visibleRef.current = visibleChapters;
+
+  const toggle = useCallback(
+    (index: number, checked: boolean, extendRange: boolean) => {
+      const visible = visibleRef.current;
+      const anchor = lastClicked.current;
+      const [from, to] = extendRange && anchor !== null ? [Math.min(anchor, index), Math.max(anchor, index)] : [index, index];
+      lastClicked.current = index;
+      setSelection((current) => {
+        const next = new Set(current);
+        for (const chapter of visible.slice(from, to + 1)) {
+          if (checked) next.add(chapter.filename);
+          else next.delete(chapter.filename);
+        }
+        return next;
+      });
+    },
+    [setSelection]
+  );
+  const open = useCallback((filename: string) => navigate(readPath(novel, filename)), [navigate, novel]);
+
+  function selectUntranslated() {
+    setSelection(new Set(chapters.filter((chapter) => !chapter.translated).map((chapter) => chapter.filename)));
+  }
+  function selectFromLastRead() {
+    const startIndex = chapters.findIndex((chapter) => chapter.filename === lastRead);
+    setSelection(new Set(chapters.slice(Math.max(0, startIndex)).filter((chapter) => !chapter.translated).map((chapter) => chapter.filename)));
+  }
+  function onTranslate(mode: "full" | "only") {
+    void runTranslate(mode, chapters.filter((chapter) => selection.has(chapter.filename)).map((chapter) => chapter.filename));
+  }
+
+  if (!chaptersLoaded) return <PageSpinner />;
+  if (chapters.length === 0) {
+    return <EmptyState icon={<ListChecks />} title="No chapters yet" description="Download chapters from the Sources tab." />;
+  }
+
+  const chapterItems = bulk.items.filter((item) => item.mode !== "name");
+  const finished = counts.done + counts.failed;
+  const selectedCount = selection.size;
+  const canTranslate = !busy && selectedCount > 0;
+
+  return (
+    <div className="grid gap-3">
+      {chapterItems.length > 0 && (queueActive || counts.failed > 0) && (
+        <div className="grid gap-2 rounded-lg border bg-card px-3.5 py-3 text-sm">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+            {queueActive ? <Loader2 className="size-4 animate-spin text-muted-foreground" /> : <CircleAlert className="size-4 text-destructive" />}
+            <span className="font-medium">
+              {queueActive ? "Translating" : "Stopped"} {formatInteger(finished)} of {formatInteger(chapterItems.length)}
+            </span>
+            <span className="text-muted-foreground">
+              {[
+                counts.translating ? `${counts.translating} active` : "",
+                counts.pending ? `${counts.pending} queued` : "",
+                counts.failed ? `${counts.failed} failed` : "",
+                counts.aborted ? `${counts.aborted} aborted` : "",
+              ].filter(Boolean).join(" · ")}
+            </span>
+            {queueActive && (
+              <Button type="button" variant="destructive" size="sm" className="ml-auto" onClick={abortBulkTranslation}>
+                <Ban />
+                Abort
+              </Button>
+            )}
+          </div>
+          <div className="h-1 overflow-hidden rounded-full bg-muted">
+            <div
+              className="h-full rounded-full bg-success transition-[width] duration-500"
+              style={{ width: `${(finished / Math.max(1, chapterItems.length)) * 100}%` }}
+            />
+          </div>
+        </div>
+      )}
+
+      <div className="flex flex-wrap items-center gap-2">
+        <div className="relative min-w-0 flex-1 basis-56">
+          <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
+          <input
+            type="search"
+            value={search}
+            placeholder="Search chapters"
+            aria-label="Search chapters"
+            className="h-9 w-full rounded-lg border bg-card pl-9 pr-3 text-sm outline-none placeholder:text-muted-foreground focus:border-ring/50"
+            onChange={(event) => setSearch(event.target.value)}
+          />
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <Button type="button" variant="outline" size="lg" onClick={() => onTranslate("only")} disabled={!canTranslate}>
+            <Check />
+            Translate Only
+          </Button>
+          <Button type="button" size="lg" onClick={() => onTranslate("full")} disabled={!canTranslate}>
+            <WandSparkles />
+            Translate + Glossary
+          </Button>
+        </div>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-x-1 gap-y-1 text-xs text-muted-foreground">
+        <span className="mr-1">
+          {selectedCount > 0 ? `${formatInteger(selectedCount)} selected` : `${formatInteger(translatedCount)} of ${formatInteger(chapters.length)} translated`}
+          {" · "}Select
+        </span>
+        <SelectChip onClick={selectUntranslated} disabled={busy || translatedCount === chapters.length}>Untranslated</SelectChip>
+        <SelectChip onClick={selectFromLastRead} disabled={busy || !lastRead}>From last read</SelectChip>
+        <SelectChip onClick={() => setSelection(new Set())} disabled={busy || selectedCount === 0}>Clear</SelectChip>
+        <span className="ml-auto hidden sm:inline">Shift-click to select a range</span>
+      </div>
+
+      <div className="overflow-hidden rounded-xl border bg-card">
+        {visibleChapters.map((chapter, index) => (
+          <ChapterRow
+            key={chapter.filename}
+            chapter={chapter}
+            index={index}
+            checked={selection.has(chapter.filename)}
+            item={itemByFile.get(chapter.filename)}
+            isLastRead={chapter.filename === lastRead}
+            disabled={busy}
+            onToggle={toggle}
+            onOpen={open}
+          />
+        ))}
+        {visibleChapters.length === 0 && (
+          <div className="px-4 py-10 text-center text-sm text-muted-foreground">No chapters match your search.</div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function SelectChip({ children, onClick, disabled }: { children: string; onClick: () => void; disabled?: boolean }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      disabled={disabled}
+      className="rounded-md px-1.5 py-0.5 font-medium text-foreground/80 hover:bg-accent hover:text-foreground disabled:pointer-events-none disabled:opacity-40"
+    >
+      {children}
+    </button>
+  );
+}
+
+const ChapterRow = memo(function ChapterRow({
+  chapter,
+  index,
+  checked,
+  item,
+  isLastRead,
+  disabled,
+  onToggle,
+  onOpen,
+}: {
+  chapter: Chapter;
+  index: number;
+  checked: boolean;
+  item?: BulkItem;
+  isLastRead: boolean;
+  disabled: boolean;
+  onToggle: (index: number, checked: boolean, extendRange: boolean) => void;
+  onOpen: (filename: string) => void;
+}) {
+  const number = chapterNumber(chapter.filename);
+  const title = chapter.title.replace(/^\d+\s+/, "");
+  return (
+    <div
+      id={`chapter-${chapter.filename}`}
+      className={cn(
+        "lazy-row flex items-center gap-3 border-b px-3 last:border-b-0 hover:bg-accent/50",
+        checked && "bg-accent/40"
+      )}
+    >
+      <input
+        type="checkbox"
+        className="size-4 shrink-0 accent-foreground"
+        checked={checked}
+        disabled={disabled}
+        onChange={(event) => onToggle(index, event.target.checked, (event.nativeEvent as MouseEvent).shiftKey)}
+        aria-label={`Select ${chapter.title}`}
+      />
+      <button type="button" className="flex min-w-0 flex-1 items-center gap-3 py-2.5 text-left" onClick={() => onOpen(chapter.filename)}>
+        <span className="w-9 shrink-0 text-xs tabular-nums text-muted-foreground">{number || ""}</span>
+        <span className="min-w-0 flex-1">
+          <span className={cn("block truncate text-sm", !chapter.translated && "text-foreground/75")}>{title}</span>
+          {item?.status === "failed" && item.message && (
+            <span className="mt-0.5 block text-xs text-destructive [overflow-wrap:anywhere]">{item.message}</span>
+          )}
+        </span>
+        {isLastRead && <span className="hidden shrink-0 text-[11px] text-muted-foreground sm:inline">Last read</span>}
+        <BulkBadge status={item?.status} translated={chapter.translated} />
+      </button>
+    </div>
+  );
+});
+
+function BulkBadge({ status, translated }: { status?: BulkItem["status"]; translated: boolean }) {
+  const base = "inline-flex w-[5.5rem] shrink-0 items-center justify-end gap-1.5 text-xs";
+  if (status === "translating") {
+    return <span className={cn(base, "text-foreground")}><Loader2 className="size-3 animate-spin" />Translating</span>;
+  }
+  if (status === "pending") return <span className={cn(base, "text-muted-foreground")}>Queued</span>;
+  if (status === "failed") return <span className={cn(base, "text-destructive")}>Failed</span>;
+  if (status === "aborted" && !translated) return <span className={cn(base, "text-muted-foreground")}>Aborted</span>;
+  if (translated || status === "done") {
+    return <span className={cn(base, "text-success")}><span className="size-1.5 rounded-full bg-success" />Translated</span>;
+  }
+  return <span className={cn(base, "text-muted-foreground")}><span className="size-1.5 rounded-full border border-muted-foreground/60" />Raw</span>;
+}

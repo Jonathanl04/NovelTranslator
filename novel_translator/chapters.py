@@ -4,6 +4,8 @@ from threading import Lock
 from typing import Any
 from urllib.parse import quote
 
+from scraper.library import chapter_offset_of, source_history
+
 from . import settings
 from .errors import AppError
 from .json_store import read_json, write_json
@@ -133,46 +135,57 @@ def cover_path(novel: str, output_root: Path | None = None) -> Path | None:
     return None
 
 
-def _latest_mtime(*paths: Path) -> float:
-    latest = 0.0
-    for path in paths:
-        if not path.exists():
-            continue
-        try:
-            latest = max(latest, path.stat().st_mtime)
-            if path.is_dir():
-                for child in path.iterdir():
-                    latest = max(latest, child.stat().st_mtime)
-        except OSError:
-            continue
-    return latest
+def _mtime(path: Path) -> float:
+    try:
+        return path.stat().st_mtime
+    except OSError:
+        return 0.0
 
 
-def novel_metadata(novel: str, output_root: Path | None = None) -> dict[str, Any]:
+def chapter_number(filename: str) -> int:
+    prefix = Path(filename).stem.split("_", 1)[0]
+    return int(prefix) if prefix.isdigit() else 0
+
+
+def novel_metadata(
+    novel: str, output_root: Path | None = None, *, enqueue_name: bool = True
+) -> dict[str, Any]:
     output_root = output_root or settings.OUTPUT_ROOT
     safe_novel = safe_segment(novel, "novel")
-    try:
-        from .bulk_translate import enqueue_novel_name_translation
-        from .novel_names import load_novel_display_name
+    from .novel_names import load_novel_display_name
 
-        enqueue_novel_name_translation(safe_novel)
-        translated_name = load_novel_display_name(safe_novel, output_root)
-    except AppError:
-        from .novel_names import load_novel_display_name
+    if enqueue_name:
+        try:
+            from .bulk_translate import enqueue_novel_name_translation
 
-        translated_name = load_novel_display_name(safe_novel, output_root)
+            enqueue_novel_name_translation(safe_novel)
+        except AppError:
+            pass
+    translated_name = load_novel_display_name(safe_novel, output_root)
     path = cover_path(safe_novel, output_root)
     metadata = read_json(output_root / safe_novel / "metadata.json", {})
-    source_url = str(metadata.get("source_url", "")).strip() if isinstance(metadata, dict) else ""
-    updated_at = _latest_mtime(
-        output_root / safe_novel / "source",
-        settings.TRANSLATED_ROOT / safe_novel / "translated",
+    if not isinstance(metadata, dict):
+        metadata = {}
+    source_url = str(metadata.get("source_url", "")).strip()
+    chapters = list_chapters(safe_novel, output_root)
+    # Directory and index mtimes change whenever chapters are added or
+    # translated, so there is no need to stat every chapter file.
+    updated_at = max(
+        _mtime(output_root / safe_novel / "source"),
+        _mtime(settings.TRANSLATED_ROOT / safe_novel / "translated"),
+        _mtime(chapter_index_path(safe_novel, output_root)),
     )
     return {
         "name": safe_novel,
         "translated_name": translated_name,
-        "cover_url": f"/api/cover?novel={quote(safe_novel)}" if path else None,
+        # The version parameter lets browsers cache covers until they change.
+        "cover_url": f"/api/cover?novel={quote(safe_novel)}&v={int(_mtime(path))}" if path else None,
         "source_url": source_url or None,
+        "chapter_offset": chapter_offset_of(metadata),
+        "sources": source_history(metadata),
+        "chapter_count": len(chapters),
+        "translated_count": sum(1 for chapter in chapters if chapter["translated"]),
+        "last_chapter_number": max((chapter_number(chapter["filename"]) for chapter in chapters), default=0),
         "updated_at": updated_at,
     }
 
@@ -180,10 +193,13 @@ def novel_metadata(novel: str, output_root: Path | None = None) -> dict[str, Any
 def library_metadata(output_root: Path | None = None) -> dict[str, Any]:
     """Return the complete library in one response for remote clients."""
     output_root = output_root or settings.OUTPUT_ROOT
+    # list_novels already queues missing title translations.
     novels = list_novels(output_root)
     return {
         "novels": novels,
-        "metadata": {novel: novel_metadata(novel, output_root) for novel in novels},
+        "metadata": {
+            novel: novel_metadata(novel, output_root, enqueue_name=False) for novel in novels
+        },
     }
 
 

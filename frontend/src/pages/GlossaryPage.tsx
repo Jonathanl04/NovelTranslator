@@ -87,19 +87,16 @@ export function GlossaryPage({
   }, [glossaryPage, totalGlossaryPages]);
 
   return (
-    <main className="min-h-[calc(100vh-3.5rem)] min-w-0 overflow-x-hidden bg-muted/20">
-      <section className="mx-auto grid min-h-[calc(100vh-3.5rem)] max-w-6xl min-w-0 grid-rows-[auto_auto_minmax(0,1fr)_auto] gap-4 p-3 sm:p-4">
+    <div className="grid min-w-0 gap-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h2 className="text-lg font-semibold">Glossary</h2>
-            <div className="text-sm text-muted-foreground">
-              {novel || "No novel selected"} · {glossary.length} {glossary.length === 1 ? "entry" : "entries"}
-            </div>
-          </div>
+          <p className="text-sm text-muted-foreground">
+            Names and terms kept consistent across chapters · {glossary.length} {glossary.length === 1 ? "entry" : "entries"}
+          </p>
           <div className="flex min-w-0 flex-wrap gap-2 max-[520px]:grid max-[520px]:w-full max-[520px]:grid-cols-2">
             <Button
               type="button"
               variant="outline"
+              size="lg"
               onClick={() => {
                 setGlossarySearch("");
                 setGlossaryPage(Math.ceil((glossary.length + 1) / GLOSSARY_ENTRIES_PER_PAGE));
@@ -109,7 +106,7 @@ export function GlossaryPage({
               <Plus />
               Add Entry
             </Button>
-            <Button type="button" onClick={onSave}>
+            <Button type="button" size="lg" onClick={onSave}>
               <Save />
               Save Glossary
             </Button>
@@ -122,8 +119,8 @@ export function GlossaryPage({
             <Input
               value={glossarySearch}
               onChange={(event) => setGlossarySearch(event.target.value)}
-              placeholder="Search glossary..."
-              className="pl-9"
+              placeholder="Search glossary"
+              className="h-9 bg-card pl-9"
             />
           </div>
           <div className="flex items-center gap-2 text-sm text-muted-foreground">
@@ -134,7 +131,7 @@ export function GlossaryPage({
           </div>
         </div>
 
-        <ScrollArea className="min-h-0 min-w-0 overflow-hidden rounded-lg border bg-background max-[760px]:hidden">
+        <ScrollArea className="min-w-0 overflow-hidden rounded-xl border bg-card max-[760px]:hidden">
           <Table>
             <TableHeader>
               <TableRow>
@@ -187,7 +184,7 @@ export function GlossaryPage({
 
         <div className="grid min-w-0 gap-3 min-[761px]:hidden">
           {visibleGlossary.map(({ entry, index }) => (
-            <section key={index} className="grid min-w-0 gap-3 rounded-lg border bg-background p-3">
+            <section key={index} className="grid min-w-0 gap-3 rounded-xl border bg-card p-3">
               <div className="flex items-center justify-between gap-3">
                 <div className="min-w-0">
                   <h3 className="truncate text-sm font-semibold">{entry.source_term || "New glossary entry"}</h3>
@@ -244,7 +241,7 @@ export function GlossaryPage({
             </section>
           ))}
           {visibleGlossary.length === 0 && (
-            <section className="rounded-lg border bg-background p-6 text-center text-sm text-muted-foreground">
+            <section className="rounded-xl border bg-card p-6 text-center text-sm text-muted-foreground">
               No glossary entries match your search.
             </section>
           )}
@@ -279,7 +276,6 @@ export function GlossaryPage({
             </Button>
           </div>
         </div>
-      </section>
-    </main>
+    </div>
   );
 }

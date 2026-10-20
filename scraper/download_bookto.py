@@ -15,6 +15,8 @@ import requests
 from bs4 import BeautifulSoup
 from scrapling.fetchers import StealthySession
 
+from scraper.library import has_cover, save_source_url, validate_chapter_range
+
 DATA_ROOT = Path(os.environ.get("NOVEL_TRANSLATOR_DATA_DIR", "data"))
 OUTPUT_ROOT = Path(os.environ.get("NOVEL_TRANSLATOR_OUTPUT_ROOT", DATA_ROOT))
 PROFILE_DIR = Path(os.environ.get("NOVEL_TRANSLATOR_BOOKTO_PROFILE_DIR", DATA_ROOT / ".bookto-profile"))
@@ -116,6 +118,11 @@ def migrate_saved_bookto_urls(host: str, library_root: Path | None = None) -> in
             continue
 
         metadata["source_url"] = point_bookto_url_at_host(source_url, host)
+        # Keep the source history pointing at the same entry, so a domain move
+        # is not mistaken for a source switch on the next download.
+        for entry in metadata.get("sources") or []:
+            if isinstance(entry, dict) and entry.get("url") == source_url:
+                entry["url"] = metadata["source_url"]
         temporary_path = metadata_path.with_suffix(metadata_path.suffix + ".tmp")
         try:
             temporary_path.write_text(
@@ -430,30 +437,16 @@ def remove_existing_chapter_files(output_dir: Path, chapter_number: int) -> None
         existing.unlink()
 
 
-def save_source_url(output_dir: Path, novel: str, source_url: str) -> None:
-    metadata_path = output_dir.parent / "metadata.json"
-    metadata: dict[str, object] = {}
-    if metadata_path.exists():
-        try:
-            loaded = json.loads(metadata_path.read_text(encoding="utf-8"))
-            if isinstance(loaded, dict):
-                metadata = loaded
-        except json.JSONDecodeError:
-            metadata = {}
-    metadata["name"] = novel
-    metadata["source_url"] = source_url
-    metadata_path.write_text(json.dumps(metadata, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-
-
 def download_range(
     url: str,
     start: int,
     end: int,
     output_root: Path = OUTPUT_ROOT,
     progress: ProgressCallback | None = None,
+    novel: str | None = None,
+    chapter_offset: int = 0,
 ) -> dict[str, object]:
-    if start < 1 or end < start:
-        raise ValueError("Invalid chapter range: start must be >= 1 and end must be >= start.")
+    validate_chapter_range(start, end, chapter_offset)
     infer_book_id(url)
 
     if progress:
@@ -473,7 +466,7 @@ def download_range(
             state_path=output_root / BOOKTO_STATE_PATH.name,
             library_root=output_root,
         )
-        book_name = safe_name(extract_book_name(index_text))
+        book_name = novel or safe_name(extract_book_name(index_text))
         cover_url = extract_cover_url(index_text, url)
         chapters = collect_chapters_for_range(session, url, index_text, start, end)
         selected = [item for item in chapters if start <= item[0] <= end]
@@ -482,11 +475,13 @@ def download_range(
 
         book_output_dir = output_root / book_name / "source"
         book_output_dir.mkdir(parents=True, exist_ok=True)
-        save_source_url(book_output_dir, book_name, url)
-        download_cover(cover_url, book_output_dir, url)
+        save_source_url(book_output_dir, book_name, url, chapter_offset, since_chapter=start + chapter_offset)
+        if not (novel and has_cover(book_output_dir)):
+            download_cover(cover_url, book_output_dir, url)
 
         files: list[str] = []
-        for index, (chapter_number, fallback_title, chapter_url) in enumerate(selected, start=1):
+        for index, (source_number, fallback_title, chapter_url) in enumerate(selected, start=1):
+            chapter_number = source_number + chapter_offset
             if progress:
                 progress(
                     {

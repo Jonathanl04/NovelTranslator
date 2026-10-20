@@ -12,6 +12,7 @@ from urllib.parse import urlparse
 import requests
 from bs4 import BeautifulSoup
 
+from scraper.library import has_cover, save_source_url, validate_chapter_range
 from scraper.qidian_auth import UA, load_cookies
 
 DATA_ROOT = Path(os.environ.get("NOVEL_TRANSLATOR_DATA_DIR", "data"))
@@ -282,21 +283,6 @@ def download_cover(cover_url: str | None, output_dir: Path) -> None:
         print(f"Could not download cover: {exc}")
 
 
-def save_source_url(output_dir: Path, novel: str, source_url: str) -> None:
-    metadata_path = output_dir.parent / "metadata.json"
-    metadata: dict[str, object] = {}
-    if metadata_path.exists():
-        try:
-            loaded = json.loads(metadata_path.read_text(encoding="utf-8"))
-            if isinstance(loaded, dict):
-                metadata = loaded
-        except json.JSONDecodeError:
-            metadata = {}
-    metadata["name"] = novel
-    metadata["source_url"] = source_url
-    metadata_path.write_text(json.dumps(metadata, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-
-
 def remove_existing_chapter_files(output_dir: Path, chapter_number: int) -> None:
     for existing in output_dir.glob(f"{chapter_number:03d}_*.txt"):
         existing.unlink()
@@ -308,9 +294,10 @@ def download_range(
     end: int,
     output_root: Path = OUTPUT_ROOT,
     progress: ProgressCallback | None = None,
+    novel: str | None = None,
+    chapter_offset: int = 0,
 ) -> dict[str, object]:
-    if start < 1 or end < start:
-        raise ValueError("Invalid chapter range: start must be >= 1 and end must be >= start.")
+    validate_chapter_range(start, end, chapter_offset)
 
     book_id = infer_book_id(url)
     cookies = load_cookies()
@@ -332,7 +319,7 @@ def download_range(
 
             book_html = _page_fetch(ctx, url, wait_ms=2_000)
             book_name_raw, cover_url = extract_book_info(book_html)
-            book_name = safe_name(book_name_raw)
+            book_name = novel or safe_name(book_name_raw)
 
             if progress:
                 progress({"stage": "fetching", "current": 0, "total": 0, "message": "Fetching chapter list..."})
@@ -361,7 +348,7 @@ def download_range(
 
             book_output_dir = output_root / book_name / "source"
             book_output_dir.mkdir(parents=True, exist_ok=True)
-            save_source_url(book_output_dir, book_name, url)
+            save_source_url(book_output_dir, book_name, url, chapter_offset, since_chapter=start + chapter_offset)
 
             if progress:
                 progress(
@@ -374,10 +361,12 @@ def download_range(
                     }
                 )
 
-            download_cover(cover_url, book_output_dir)
+            if not (novel and has_cover(book_output_dir)):
+                download_cover(cover_url, book_output_dir)
 
             files: list[str] = []
-            for idx, (chapter_number, chapter_id, fallback_title, _locked) in enumerate(selected, 1):
+            for idx, (source_number, chapter_id, fallback_title, _locked) in enumerate(selected, 1):
+                chapter_number = source_number + chapter_offset
                 chapter_url = f"https://www.qidian.com/chapter/{book_id}/{chapter_id}/"
 
                 if progress:

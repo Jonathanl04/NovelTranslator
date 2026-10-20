@@ -87,22 +87,30 @@ After translating at least one chapter, use **Export EPUB** from the novel sideb
 ## Downloaders
 
 The app supports downloads from UU看書, 69书吧, Bookto, TWKAN, and Qidian. Bookto
-domain changes are handled automatically. Standalone scripts are available under
-`scraper/`:
+domain changes are handled automatically. The downloaders can also be run as
+modules from the repository root:
 
 ```powershell
-python .\scraper\download_uukanshu.py https://uukanshu.cc/book/25771/ 1 30
-python .\scraper\download_69shuba.py https://www.69shuba.com/book/77582.htm 1 30
-python .\scraper\download_bookto.py "https://bookto24.com/bbs/board.php?bo_table=novel&wr_id=27341&spage=1" 1 30
+python -m scraper.download_uukanshu https://uukanshu.cc/book/25771/ 1 30
+python -m scraper.download_69shuba https://www.69shuba.com/book/77582.htm 1 30
+python -m scraper.download_bookto "https://bookto24.com/bbs/board.php?bo_table=novel&wr_id=27341&spage=1" 1 30
 ```
 
 Run the same commands through Docker when using the containerized app so files are written to the mounted `data/` directory:
 
 ```powershell
-docker compose run --rm novel-translator python scraper/download_uukanshu.py https://uukanshu.cc/book/25771/ 1 30
+docker compose run --rm novel-translator python -m scraper.download_uukanshu https://uukanshu.cc/book/25771/ 1 30
 ```
 
 Downloaders save chapters and available cover art under the novel's `source/` directory.
+
+### Switching sources mid-book
+
+A book's **Sources** tab shows its current link and lets you change it at any point, for
+example when a site stops updating. Enter the new book page URL, the book chapter to
+continue at, and that chapter's number on the new site. The difference is stored as the
+book's chapter offset, so later downloads from the new site are numbered to continue the
+same book. Every source the book has used is kept in `metadata.json` as its history.
 
 ## Data Layout
 
@@ -115,7 +123,7 @@ data/logs/                 LLM failure logs
 data/translator_config.json Local settings and API key
 ```
 
-Deleting a novel from the Books page removes its source chapters, translations, glossary, and saved bulk state.
+Deleting a book from its page removes its source chapters, translations, glossary, and saved bulk state.
 
 ## Development
 

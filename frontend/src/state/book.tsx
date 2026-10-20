@@ -1,0 +1,221 @@
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type Dispatch,
+  type ReactNode,
+  type SetStateAction,
+} from "react";
+import { api } from "@/api";
+import { cleanGlossary, decodeContentDispositionFilename, errorMessage } from "@/appUtils";
+import { useBulkTranslation } from "@/hooks/useBulkTranslation";
+import { useLibraryContext } from "@/state/library";
+import { useStatus } from "@/state/status";
+import type { BulkItem, BulkMode, Chapter, GlossaryEntry, NovelMetadata } from "@/types";
+
+export type BulkCounts = { done: number; failed: number; aborted: number; pending: number; translating: number };
+
+type BookState = {
+  novel: string;
+  metadata: NovelMetadata | null;
+  chapters: Chapter[];
+  chaptersLoaded: boolean;
+  loadError: string;
+  translatedCount: number;
+  glossary: GlossaryEntry[];
+  setGlossary: Dispatch<SetStateAction<GlossaryEntry[]>>;
+  saveGlossary: () => Promise<void>;
+  bulk: ReturnType<typeof useBulkTranslation>;
+  busy: boolean;
+  queueActive: boolean;
+  counts: BulkCounts;
+  itemByFile: Map<string, BulkItem>;
+  runTranslate: (mode: Exclude<BulkMode, "name">, filenames: string[]) => Promise<void>;
+  abortBulkTranslation: () => Promise<void>;
+  exportEpub: () => Promise<void>;
+  reloadChapters: () => Promise<void>;
+};
+
+const BookContext = createContext<BookState | null>(null);
+
+export function BookProvider({ novel, children }: { novel: string; children: ReactNode }) {
+  const showStatus = useStatus();
+  const { loadMetadata, metadataByName, scrapeState, touchRecent } = useLibraryContext();
+  const [chapters, setChapters] = useState<Chapter[]>([]);
+  const [chaptersLoaded, setChaptersLoaded] = useState(false);
+  const [loadError, setLoadError] = useState("");
+  const [glossary, setGlossary] = useState<GlossaryEntry[]>([]);
+  const bookLoadId = useRef(0);
+  const novelRef = useRef(novel);
+  novelRef.current = novel;
+
+  const refreshGlossary = useCallback(async () => {
+    if (novelRef.current) setGlossary(await api.glossary(novelRef.current));
+  }, []);
+  const refreshMetadata = useCallback(async () => {
+    if (novelRef.current) await loadMetadata(novelRef.current);
+  }, [loadMetadata]);
+
+  const bulk = useBulkTranslation({
+    novel,
+    onStatus: showStatus,
+    onChapters: setChapters,
+    onGlossaryRefresh: refreshGlossary,
+    onMetadataRefresh: refreshMetadata,
+  });
+  const { clear: clearBulk, load: loadBulkState } = bulk;
+
+  const loadChapters = useCallback(
+    async (nextNovel: string) => {
+      const loadId = ++bookLoadId.current;
+      const isCurrent = () => bookLoadId.current === loadId;
+      setChapters([]);
+      setChaptersLoaded(false);
+      setLoadError("");
+      setGlossary([]);
+      clearBulk();
+      if (!nextNovel) {
+        setChaptersLoaded(true);
+        return;
+      }
+
+      api.glossary(nextNovel)
+        .then((nextGlossary) => {
+          if (isCurrent()) setGlossary(nextGlossary);
+        })
+        .catch(() => undefined);
+      loadBulkState(nextNovel, isCurrent).catch((caught) => {
+        if (isCurrent()) showStatus(errorMessage(caught), true);
+      });
+      loadMetadata(nextNovel).catch(() => undefined);
+
+      try {
+        const nextChapters = await api.chapters(nextNovel);
+        if (!isCurrent()) return;
+        setChapters(nextChapters);
+      } catch (caught) {
+        if (isCurrent()) setLoadError(errorMessage(caught));
+      } finally {
+        if (isCurrent()) setChaptersLoaded(true);
+      }
+    },
+    [clearBulk, loadBulkState, loadMetadata, showStatus]
+  );
+
+  useEffect(() => {
+    void loadChapters(novel);
+    if (novel) touchRecent(novel);
+  }, [loadChapters, novel, touchRecent]);
+
+  const reloadChapters = useCallback(async () => {
+    if (!novel) return;
+    const nextChapters = await api.chapters(novel);
+    if (novelRef.current === novel) setChapters(nextChapters);
+  }, [novel]);
+
+  // Show chapters as a download into this book saves them.
+  const scrapeTarget = scrapeState.novel || scrapeState.result?.novel || "";
+  const scrapeSaved = scrapeState.stage === "done" ? -1 : scrapeState.current;
+  useEffect(() => {
+    if (scrapeTarget !== novelRef.current || scrapeSaved === 0) return;
+    reloadChapters().catch(() => undefined);
+  }, [reloadChapters, scrapeSaved, scrapeTarget]);
+
+  const busy = bulk.manualBusy || bulk.running;
+  const counts = useMemo<BulkCounts>(() => {
+    const next = { done: 0, failed: 0, aborted: 0, pending: 0, translating: 0 };
+    for (const item of bulk.items) next[item.status] += 1;
+    return next;
+  }, [bulk.items]);
+  const queueActive = !bulk.aborted && (bulk.running || counts.pending + counts.translating > 0);
+  const itemByFile = useMemo(() => new Map(bulk.items.map((item) => [item.filename, item])), [bulk.items]);
+  const translatedCount = useMemo(() => chapters.filter((chapter) => chapter.translated).length, [chapters]);
+
+  const runTranslate = useCallback(
+    async (mode: Exclude<BulkMode, "name">, filenames: string[]) => {
+      if (!novel || busy || filenames.length === 0) return;
+      const titles = new Map(chapters.map((chapter) => [chapter.filename, chapter.title]));
+      const queue = filenames.map((filename) => ({
+        filename,
+        title: titles.get(filename) || filename,
+        status: "pending" as const,
+        mode,
+      }));
+      try {
+        await bulk.start(queue);
+      } catch (caught) {
+        showStatus(errorMessage(caught), true);
+      }
+    },
+    [bulk, busy, chapters, novel, showStatus]
+  );
+
+  const abortBulkTranslation = useCallback(async () => {
+    if (!novel || !bulk.running) return;
+    try {
+      await bulk.abort();
+    } catch (caught) {
+      showStatus(errorMessage(caught), true);
+    }
+  }, [bulk, novel, showStatus]);
+
+  const saveGlossary = useCallback(async () => {
+    try {
+      const saved = await api.saveGlossary(novel, cleanGlossary(glossary));
+      setGlossary(saved);
+      showStatus("Glossary saved.");
+    } catch (caught) {
+      showStatus(errorMessage(caught), true);
+    }
+  }, [glossary, novel, showStatus]);
+
+  const exportEpub = useCallback(async () => {
+    if (!novel) return;
+    try {
+      showStatus("Preparing EPUB export...");
+      const response = await fetch(api.exportEpubUrl(novel));
+      if (!response.ok) {
+        const data = await response.json().catch(() => ({}));
+        throw new Error(data.error || "EPUB export failed");
+      }
+      const blob = await response.blob();
+      const disposition = response.headers.get("Content-Disposition") || "";
+      const filename = decodeContentDispositionFilename(disposition) || `${novel}.epub`;
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = filename;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(url);
+      showStatus(`Exported ${filename}.`);
+    } catch (caught) {
+      showStatus(errorMessage(caught), true);
+    }
+  }, [novel, showStatus]);
+
+  const metadata = metadataByName[novel] ?? null;
+  const value = useMemo<BookState>(
+    () => ({
+      novel, metadata, chapters, chaptersLoaded, loadError, translatedCount, glossary, setGlossary, saveGlossary,
+      bulk, busy, queueActive, counts, itemByFile, runTranslate, abortBulkTranslation, exportEpub, reloadChapters,
+    }),
+    [
+      novel, metadata, chapters, chaptersLoaded, loadError, translatedCount, glossary, saveGlossary, bulk, busy,
+      queueActive, counts, itemByFile, runTranslate, abortBulkTranslation, exportEpub, reloadChapters,
+    ]
+  );
+
+  return <BookContext.Provider value={value}>{children}</BookContext.Provider>;
+}
+
+export function useBook() {
+  const book = useContext(BookContext);
+  if (!book) throw new Error("useBook must be used inside BookProvider");
+  return book;
+}

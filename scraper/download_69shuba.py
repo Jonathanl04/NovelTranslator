@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import argparse
-import json
 import mimetypes
 import os
 import re
@@ -13,6 +12,8 @@ from urllib.parse import urljoin, urlparse
 import requests
 from bs4 import BeautifulSoup
 from scrapling.fetchers import StealthyFetcher
+
+from scraper.library import has_cover, save_source_url, validate_chapter_range
 
 DATA_ROOT = Path(os.environ.get("NOVEL_TRANSLATOR_DATA_DIR", "data"))
 OUTPUT_ROOT = Path(os.environ.get("NOVEL_TRANSLATOR_OUTPUT_ROOT", DATA_ROOT))
@@ -345,37 +346,23 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
-def save_source_url(output_dir: Path, novel: str, source_url: str) -> None:
-    metadata_path = output_dir.parent / "metadata.json"
-    metadata: dict[str, object] = {}
-    if metadata_path.exists():
-        try:
-            loaded = json.loads(metadata_path.read_text(encoding="utf-8"))
-            if isinstance(loaded, dict):
-                metadata = loaded
-        except json.JSONDecodeError:
-            metadata = {}
-    metadata["name"] = novel
-    metadata["source_url"] = source_url
-    metadata_path.write_text(json.dumps(metadata, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-
-
 def download_range(
     url: str,
     start: int,
     end: int,
     output_root: Path = OUTPUT_ROOT,
     progress: ProgressCallback | None = None,
+    novel: str | None = None,
+    chapter_offset: int = 0,
 ) -> dict[str, object]:
-    if start < 1 or end < start:
-        raise ValueError("Invalid chapter range: start must be >= 1 and end must be >= start.")
+    validate_chapter_range(start, end, chapter_offset)
 
     if progress:
         progress({"stage": "fetching", "current": 0, "total": 0, "message": "Fetching book pages..."})
     book_id = infer_book_id(url)
     book_page_text = fetch_text(url)
     index_text = fetch_text(chapter_index_url(book_id))
-    book_name = safe_name(extract_book_name(book_page_text))
+    book_name = novel or safe_name(extract_book_name(book_page_text))
     cover_url = extract_cover_url(book_page_text, url)
     chapters = extract_chapter_links(index_text, book_id)
 
@@ -385,7 +372,7 @@ def download_range(
 
     book_output_dir = output_root / book_name / "source"
     book_output_dir.mkdir(parents=True, exist_ok=True)
-    save_source_url(book_output_dir, book_name, url)
+    save_source_url(book_output_dir, book_name, url, chapter_offset, since_chapter=start + chapter_offset)
     if progress:
         progress(
             {
@@ -396,10 +383,12 @@ def download_range(
                 "novel": book_name,
             }
         )
-    download_cover(cover_url, book_output_dir, url)
+    if not (novel and has_cover(book_output_dir)):
+        download_cover(cover_url, book_output_dir, url)
 
     files: list[str] = []
-    for index, (chapter_number, fallback_title, chapter_url) in enumerate(selected, start=1):
+    for index, (source_number, fallback_title, chapter_url) in enumerate(selected, start=1):
+        chapter_number = source_number + chapter_offset
         if progress:
             progress(
                 {

@@ -87,11 +87,24 @@ export type Chapter = {
   translated_size: number;
 };
 
+export type SourceEntry = {
+  url: string;
+  chapter_offset: number;
+  since_chapter: number | null;
+  added_at: number | null;
+};
+
 export type NovelMetadata = {
   name: string;
   translated_name: string;
   cover_url: string | null;
   source_url: string | null;
+  /** Book chapter number = source chapter number + chapter_offset. */
+  chapter_offset: number;
+  sources: SourceEntry[];
+  chapter_count: number;
+  translated_count: number;
+  last_chapter_number: number;
   updated_at: number;
 };
 

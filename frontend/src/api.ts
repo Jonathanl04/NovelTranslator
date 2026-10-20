@@ -95,8 +95,13 @@ export const api = {
     request<{ deleted: string }>(`/api/novel?novel=${encodeURIComponent(novel)}`, { method: "DELETE" }),
   chapters: (novel: string) =>
     request<Chapter[]>(`/api/chapters?novel=${encodeURIComponent(novel)}`),
-  scrape: (payload: { url: string; start: number; end: number }) =>
+  scrape: (payload: { url: string; start: number; end: number; novel?: string; chapter_offset?: number }) =>
     request<ScrapeState>("/api/scrape", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  setNovelSource: (payload: { novel: string; url: string; chapter_offset: number; since_chapter: number }) =>
+    request<NovelMetadata>("/api/novel/source", {
       method: "POST",
       body: JSON.stringify(payload),
     }),

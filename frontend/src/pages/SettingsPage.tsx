@@ -23,7 +23,25 @@ import type {
   ReasoningEffort,
   Usage,
 } from "@/types";
+import { Page } from "@/components/Page";
+import { useSettings } from "@/hooks/useSettings";
+import { useStatus } from "@/state/status";
 import { UsageSummary } from "./shared";
+
+export function SettingsScreen() {
+  const settings = useSettings(useStatus());
+  return (
+    <SettingsPage
+      openrouterApiKey={settings.openrouterApiKey}
+      config={settings.config}
+      usage={settings.usage}
+      onOpenrouterApiKeyChange={settings.setOpenrouterApiKey}
+      onConfigChange={settings.updateConfig}
+      onSaveConfig={settings.save}
+      onResetUsage={settings.resetUsage}
+    />
+  );
+}
 
 export function SettingsPage({
   openrouterApiKey,
@@ -232,16 +250,15 @@ export function SettingsPage({
   }
 
   return (
-    <main className="min-h-[calc(100vh-3.5rem)] bg-muted/20 p-3 sm:p-4">
-      <section className="mx-auto grid max-w-5xl gap-4">
-        <div>
-          <h2 className="text-lg font-semibold">Settings</h2>
-          <p className="text-sm text-muted-foreground">API key, models, and token usage.</p>
+    <Page className="grid max-w-4xl gap-4">
+        <div className="mb-2">
+          <h1 className="text-2xl font-semibold tracking-tight">Settings</h1>
+          <p className="mt-1 text-sm text-muted-foreground">API key, models, and token usage.</p>
         </div>
 
-        <section className="grid gap-3 rounded-lg border bg-background p-3">
+        <section className="grid gap-3 rounded-xl border bg-card p-4">
           <div className="flex items-center gap-2">
-            <KeyRound className="size-4 text-teal-700" />
+            <KeyRound className="size-4 text-muted-foreground" />
             <h3 className="text-sm font-semibold">API keys</h3>
           </div>
           <div className="grid gap-1.5">
@@ -312,9 +329,9 @@ export function SettingsPage({
           </div>
         </section>
 
-        <section className="grid gap-3 rounded-lg border bg-background p-3">
+        <section className="grid gap-3 rounded-xl border bg-card p-4">
           <div className="flex items-center gap-2">
-            <Settings className="size-4 text-teal-700" />
+            <Settings className="size-4 text-muted-foreground" />
             <h3 className="text-sm font-semibold">Models</h3>
           </div>
           {codexAuth?.signed_in ? (
@@ -334,7 +351,7 @@ export function SettingsPage({
                 <input
                   id="codex-fast-mode-settings"
                   type="checkbox"
-                  className="mt-0.5 size-4 accent-teal-700"
+                  className="mt-0.5 size-4 accent-foreground"
                   checked={config.codex_fast_mode}
                   onChange={(event) => void toggleCodexFastMode(event.target.checked)}
                 />
@@ -473,10 +490,10 @@ export function SettingsPage({
           <CodexUsageCard usage={codexUsage} busy={codexBusy} onRefresh={refreshCodexUsage} />
         ) : null}
 
-        <section className="grid gap-3 rounded-lg border bg-background p-3 text-sm">
+        <section className="grid gap-3 rounded-xl border bg-card p-4 text-sm">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2">
-              <WalletCards className="size-4 text-teal-700" />
+              <WalletCards className="size-4 text-muted-foreground" />
               <h3 className="font-semibold">Token usage</h3>
             </div>
             <Button type="button" variant="outline" size="sm" onClick={onResetUsage}>
@@ -485,8 +502,7 @@ export function SettingsPage({
           </div>
           <UsageSummary usage={usage.total} />
         </section>
-      </section>
-    </main>
+    </Page>
   );
 }
 
@@ -568,9 +584,9 @@ function WorkloadModelEditor({
 
 function CodexUsageCard({ usage, busy, onRefresh }: { usage: CodexRemainingUsage | null; busy: boolean; onRefresh: () => void }) {
   return (
-    <section className="grid gap-3 rounded-lg border bg-background p-3 text-sm">
+    <section className="grid gap-3 rounded-xl border bg-card p-4 text-sm">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2"><WalletCards className="size-4 text-teal-700" /><h3 className="font-semibold">Codex usage remaining</h3></div>
+        <div className="flex items-center gap-2"><WalletCards className="size-4 text-muted-foreground" /><h3 className="font-semibold">Codex usage remaining</h3></div>
         <Button type="button" variant="outline" size="sm" onClick={onRefresh} disabled={busy}>
           <RefreshCw className={busy ? "animate-spin" : ""} /> Refresh usage
         </Button>
@@ -597,7 +613,7 @@ function UsageWindow({ label, value }: { label: string; value: CodexRemainingUsa
   return (
     <div className="grid gap-1">
       <div className="flex justify-between gap-2 text-xs"><span>{label}</span><span className="font-medium">{value.remaining_percent}% remaining</span></div>
-      <div className="h-2 overflow-hidden rounded-full bg-muted"><div className="h-full bg-teal-600" style={{ width: `${value.remaining_percent}%` }} /></div>
+      <div className="h-2 overflow-hidden rounded-full bg-muted"><div className="h-full bg-success" style={{ width: `${value.remaining_percent}%` }} /></div>
       <div className="text-xs text-muted-foreground">
         {value.window_duration_mins ? `${formatDuration(value.window_duration_mins)} window` : "Quota window"}
         {value.resets_at ? ` · resets ${formatTime(value.resets_at)}` : ""}
