@@ -122,6 +122,19 @@ def get_bulk_state(novel: str) -> dict[str, Any]:
         return state
 
 
+def queued_chapters(novel: str) -> set[str]:
+    """Chapters an active bulk translation has yet to finish."""
+    with _bulk_lock:
+        state = load_bulk_state(novel)
+    if state.get("aborted", False):
+        return set()
+    return {
+        item["filename"]
+        for item in state["items"]
+        if item["mode"] != "name" and item["status"] in {"pending", "translating"}
+    }
+
+
 def enqueue_novel_name_translation(novel: str) -> dict[str, Any]:
     safe_novel = novel.strip()
     if not safe_novel:

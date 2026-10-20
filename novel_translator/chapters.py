@@ -359,6 +359,25 @@ def read_chapter(novel: str, filename: str) -> dict[str, Any]:
     }
 
 
+def delete_chapters(novel: str, filenames: list[str]) -> list[dict[str, Any]]:
+    """Delete chapters' source and translated text; return the new chapter list."""
+    if not filenames:
+        raise AppError("Choose at least one chapter to delete.")
+    from .bulk_translate import queued_chapters
+
+    sources = [source_path(novel, filename) for filename in filenames]
+    busy = queued_chapters(safe_segment(novel, "novel")).intersection(filenames)
+    if busy:
+        raise AppError(
+            f"{len(busy)} of these chapters are queued for translation. Abort the queue first.",
+            409,
+        )
+    for filename, source in zip(filenames, sources):
+        remove_file(source)
+        remove_file(translated_path(novel, filename))
+    return rebuild_chapter_manifest(novel)
+
+
 def split_chapter(text: str) -> tuple[str, str]:
     normalized = text.replace("\r\n", "\n").replace("\r", "\n").strip()
     if not normalized:

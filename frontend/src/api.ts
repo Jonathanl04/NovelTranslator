@@ -110,6 +110,11 @@ export const api = {
     request<ChapterDetail>(
       `/api/chapter?novel=${encodeURIComponent(novel)}&file=${encodeURIComponent(file)}`
     ),
+  deleteChapters: (novel: string, files: string[]) => {
+    const params = new URLSearchParams({ novel });
+    for (const file of files) params.append("file", file);
+    return request<Chapter[]>(`/api/chapter?${params.toString()}`, { method: "DELETE" });
+  },
   glossary: (novel: string) =>
     request<GlossaryEntry[]>(`/api/glossary?novel=${encodeURIComponent(novel)}`),
   exportEpubUrl: (novel: string) => `/api/export/epub?novel=${encodeURIComponent(novel)}`,

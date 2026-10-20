@@ -1,7 +1,7 @@
 import { memo, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link, Navigate, useNavigate, useSearchParams } from "react-router-dom";
 import { Dialog, Popover } from "radix-ui";
-import { ArrowLeft, ChevronLeft, ChevronRight, List, Loader2, Menu, Minus, Plus, Search, Type, WandSparkles, X } from "lucide-react";
+import { ArrowLeft, ChevronLeft, ChevronRight, List, Loader2, Menu, Minus, Plus, Search, Trash2, Type, WandSparkles, X } from "lucide-react";
 import { api } from "@/api";
 import { EmptyState, Page, PageSpinner } from "@/components/Page";
 import { Button } from "@/components/ui/button";
@@ -87,7 +87,7 @@ export function ReaderPage() {
 }
 
 function ReaderView({ index }: { index: number }) {
-  const { novel, metadata, chapters, busy, itemByFile, runTranslate } = useBook();
+  const { novel, metadata, chapters, busy, itemByFile, runTranslate, deleteChapters } = useBook();
   const navigate = useNavigate();
   const openNav = useOpenNav();
   const chapter = chapters[index];
@@ -192,6 +192,15 @@ function ReaderView({ index }: { index: number }) {
   const [heading, ...paragraphs] = useMemo(() => splitParagraphs(text), [text]);
   const item = itemByFile.get(chapter.filename);
   const bookTitle = displayTitle(metadata, novel);
+  const queued = item?.status === "pending" || item?.status === "translating";
+
+  async function deleteChapter() {
+    if (!window.confirm(`Delete "${chapter.title}"? The downloaded text and any translation will be removed.`)) return;
+    const target = next || previous;
+    if (await deleteChapters([chapter.filename])) {
+      navigate(target ? readPath(novel, target.filename) : bookPath(novel), { replace: true });
+    }
+  }
 
   return (
     <div className="min-h-dvh">
@@ -261,6 +270,14 @@ function ReaderView({ index }: { index: number }) {
         <p className="mt-4 text-center text-xs text-muted-foreground">
           Chapter {index + 1} of {chapters.length} · Use ← → to turn chapters
         </p>
+        {!queued && (
+          <div className="mt-8 flex justify-center">
+            <Button type="button" variant="ghost" size="sm" className="text-muted-foreground hover:text-destructive" onClick={deleteChapter}>
+              <Trash2 />
+              Delete this chapter
+            </Button>
+          </div>
+        )}
       </article>
     </div>
   );

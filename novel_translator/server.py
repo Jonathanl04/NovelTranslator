@@ -26,6 +26,7 @@ from .bulk_translate import (
 )
 from .chapters import (
     cover_path,
+    delete_chapters,
     delete_novel,
     library_metadata,
     list_chapters,
@@ -216,10 +217,15 @@ class Handler(BaseHTTPRequestHandler):
             if parsed.path == "/api/qidian-auth":
                 self.handle_qidian_auth(method)
                 return
-            if method == "GET" and parsed.path == "/api/chapter":
+            if parsed.path == "/api/chapter":
                 query = urllib.parse.parse_qs(parsed.query)
-                self.json(read_chapter(first(query, "novel"), first(query, "file")))
-                return
+                if method == "GET":
+                    self.json(read_chapter(first(query, "novel"), first(query, "file")))
+                    return
+                if method == "DELETE":
+                    self.json(delete_chapters(first(query, "novel"), query.get("file", [])))
+                    return
+                raise AppError("Method not allowed.", 405)
             if parsed.path == "/api/glossary":
                 query = urllib.parse.parse_qs(parsed.query)
                 self.handle_glossary(method, first(query, "novel") if method == "GET" else "")

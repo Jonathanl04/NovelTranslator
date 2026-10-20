@@ -1,6 +1,6 @@
 import { memo, useCallback, useDeferredValue, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { Ban, Check, CircleAlert, ListChecks, Loader2, Search, WandSparkles } from "lucide-react";
+import { Ban, Check, CircleAlert, ListChecks, Loader2, Search, Trash2, WandSparkles } from "lucide-react";
 import { EmptyState, PageSpinner } from "@/components/Page";
 import { Button } from "@/components/ui/button";
 import { chapterNumber, formatInteger, getReadingProgress, readPath } from "@/appUtils";
@@ -9,8 +9,10 @@ import { useBook } from "@/state/book";
 import type { BulkItem, Chapter } from "@/types";
 
 export function ChaptersTab() {
-  const { novel, chapters, chaptersLoaded, translatedCount, bulk, busy, queueActive, counts, itemByFile, runTranslate, abortBulkTranslation } =
-    useBook();
+  const {
+    novel, chapters, chaptersLoaded, translatedCount, bulk, busy, queueActive, counts, itemByFile, runTranslate,
+    abortBulkTranslation, deleteChapters,
+  } = useBook();
   const navigate = useNavigate();
   const [search, setSearch] = useState("");
   const deferredSearch = useDeferredValue(search);
@@ -53,8 +55,18 @@ export function ChaptersTab() {
     const startIndex = chapters.findIndex((chapter) => chapter.filename === lastRead);
     setSelection(new Set(chapters.slice(Math.max(0, startIndex)).filter((chapter) => !chapter.translated).map((chapter) => chapter.filename)));
   }
+  function selectedFilenames() {
+    return chapters.filter((chapter) => selection.has(chapter.filename)).map((chapter) => chapter.filename);
+  }
   function onTranslate(mode: "full" | "only") {
-    void runTranslate(mode, chapters.filter((chapter) => selection.has(chapter.filename)).map((chapter) => chapter.filename));
+    void runTranslate(mode, selectedFilenames());
+  }
+  function onDelete() {
+    const filenames = selectedFilenames();
+    const only = filenames.length === 1 ? chapters.find((chapter) => chapter.filename === filenames[0]) : undefined;
+    const subject = only ? `"${only.title}"` : `${filenames.length} chapters`;
+    if (!window.confirm(`Delete ${subject}? The downloaded text and any translation will be removed.`)) return;
+    void deleteChapters(filenames);
   }
 
   if (!chaptersLoaded) return <PageSpinner />;
@@ -113,6 +125,12 @@ export function ChaptersTab() {
           />
         </div>
         <div className="flex flex-wrap gap-2">
+          {selectedCount > 0 && (
+            <Button type="button" variant="destructive" size="lg" onClick={onDelete} disabled={busy}>
+              <Trash2 />
+              Delete
+            </Button>
+          )}
           <Button type="button" variant="outline" size="lg" onClick={() => onTranslate("only")} disabled={!canTranslate}>
             <Check />
             Translate Only

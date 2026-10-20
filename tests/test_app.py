@@ -588,6 +588,67 @@ class TranslatorAppTests(unittest.TestCase):
             self.assertFalse((glossary / "Book").exists())
             self.assertFalse((data / "bulk" / "Book.json").exists())
 
+    def test_delete_chapters_removes_source_and_translation(self) -> None:
+        from novel_translator.chapters import delete_chapters
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            output = root / "output"
+            translated = root / "translated"
+            (output / "Book" / "source").mkdir(parents=True)
+            (translated / "Book" / "translated").mkdir(parents=True)
+            for name in ("001_One.txt", "002_Two.txt", "003_Three.txt"):
+                (output / "Book" / "source" / name).write_text("第1章\n\n正文", encoding="utf-8")
+            (translated / "Book" / "translated" / "002_Two.txt").write_text("Two\n\nBody", encoding="utf-8")
+
+            with (
+                patch.object(settings, "OUTPUT_ROOT", output),
+                patch.object(settings, "TRANSLATED_ROOT", translated),
+                patch.object(settings, "DATA_ROOT", root / "data"),
+            ):
+                self.assertEqual(len(app.list_chapters("Book")), 3)
+                chapters = delete_chapters("Book", ["002_Two.txt", "003_Three.txt"])
+
+                self.assertEqual([chapter["filename"] for chapter in chapters], ["001_One.txt"])
+                self.assertEqual(app.list_chapters("Book"), chapters)
+            self.assertFalse((output / "Book" / "source" / "002_Two.txt").exists())
+            self.assertFalse((translated / "Book" / "translated" / "002_Two.txt").exists())
+
+    def test_delete_chapters_refuses_chapters_queued_for_translation(self) -> None:
+        from novel_translator.chapters import delete_chapters
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            output = root / "output"
+            (output / "Book" / "source").mkdir(parents=True)
+            (output / "Book" / "source" / "001_One.txt").write_text("第1章\n\n正文", encoding="utf-8")
+            with (
+                patch.object(settings, "OUTPUT_ROOT", output),
+                patch.object(settings, "TRANSLATED_ROOT", root / "translated"),
+                patch.object(settings, "DATA_ROOT", root / "data"),
+            ):
+                queued = {"filename": "001_One.txt", "title": "One", "status": "pending", "mode": "only"}
+                app.save_bulk_state("Book", {"running": True, "aborted": False, "items": [queued]})
+                with self.assertRaises(app.AppError) as raised:
+                    delete_chapters("Book", ["001_One.txt"])
+                self.assertEqual(raised.exception.status, 409)
+
+                # Leftovers from an aborted queue do not block deletion.
+                app.save_bulk_state("Book", {"running": False, "aborted": True, "items": [queued]})
+                self.assertEqual(delete_chapters("Book", ["001_One.txt"]), [])
+
+    def test_delete_chapters_rejects_unknown_chapter(self) -> None:
+        from novel_translator.chapters import delete_chapters
+
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp) / "output"
+            (output / "Book" / "source").mkdir(parents=True)
+            with patch.object(settings, "OUTPUT_ROOT", output):
+                with self.assertRaises(app.AppError):
+                    delete_chapters("Book", ["../escape.txt"])
+                with self.assertRaises(app.AppError):
+                    delete_chapters("Book", ["404_Missing.txt"])
+
     def test_delete_novel_rejects_missing_book(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             output = Path(tmp) / "output"

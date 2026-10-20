@@ -11,7 +11,14 @@ import {
   type SetStateAction,
 } from "react";
 import { api } from "@/api";
-import { cleanGlossary, decodeContentDispositionFilename, errorMessage } from "@/appUtils";
+import {
+  clearReadingProgress,
+  cleanGlossary,
+  decodeContentDispositionFilename,
+  errorMessage,
+  getReadingProgress,
+  saveReadingProgress,
+} from "@/appUtils";
 import { useBulkTranslation } from "@/hooks/useBulkTranslation";
 import { useLibraryContext } from "@/state/library";
 import { useStatus } from "@/state/status";
@@ -38,6 +45,8 @@ type BookState = {
   abortBulkTranslation: () => Promise<void>;
   exportEpub: () => Promise<void>;
   reloadChapters: () => Promise<void>;
+  /** Deletes without asking; callers confirm first. Resolves true on success. */
+  deleteChapters: (filenames: string[]) => Promise<boolean>;
 };
 
 const BookContext = createContext<BookState | null>(null);
@@ -163,6 +172,42 @@ export function BookProvider({ novel, children }: { novel: string; children: Rea
     }
   }, [bulk, novel, showStatus]);
 
+  const { setSelection } = bulk;
+  const deleteChapters = useCallback(
+    async (filenames: string[]) => {
+      if (!novel || filenames.length === 0) return false;
+      try {
+        const nextChapters = await api.deleteChapters(novel, filenames);
+        // Move "last read" off a deleted chapter, to the next one that remains,
+        // before anything renders against the new chapter list.
+        const progress = getReadingProgress(novel);
+        if (progress && filenames.includes(progress.chapter)) {
+          const deleted = new Set(filenames);
+          const at = chapters.findIndex((chapter) => chapter.filename === progress.chapter);
+          const replacement =
+            chapters.slice(at + 1).find((chapter) => !deleted.has(chapter.filename)) ||
+            chapters.slice(0, Math.max(0, at)).reverse().find((chapter) => !deleted.has(chapter.filename));
+          if (replacement) saveReadingProgress(novel, { chapter: replacement.filename, scrollTop: 0 });
+          else clearReadingProgress(novel);
+        }
+        if (novelRef.current !== novel) return true;
+        setChapters(nextChapters);
+        setSelection((current) => {
+          const next = new Set(current);
+          for (const filename of filenames) next.delete(filename);
+          return next;
+        });
+        showStatus(`Deleted ${filenames.length} ${filenames.length === 1 ? "chapter" : "chapters"}.`);
+        loadMetadata(novel).catch(() => undefined);
+        return true;
+      } catch (caught) {
+        showStatus(errorMessage(caught), true);
+        return false;
+      }
+    },
+    [chapters, loadMetadata, novel, setSelection, showStatus]
+  );
+
   const saveGlossary = useCallback(async () => {
     try {
       const saved = await api.saveGlossary(novel, cleanGlossary(glossary));
@@ -204,10 +249,11 @@ export function BookProvider({ novel, children }: { novel: string; children: Rea
     () => ({
       novel, metadata, chapters, chaptersLoaded, loadError, translatedCount, glossary, setGlossary, saveGlossary,
       bulk, busy, queueActive, counts, itemByFile, runTranslate, abortBulkTranslation, exportEpub, reloadChapters,
+      deleteChapters,
     }),
     [
       novel, metadata, chapters, chaptersLoaded, loadError, translatedCount, glossary, saveGlossary, bulk, busy,
-      queueActive, counts, itemByFile, runTranslate, abortBulkTranslation, exportEpub, reloadChapters,
+      queueActive, counts, itemByFile, runTranslate, abortBulkTranslation, exportEpub, reloadChapters, deleteChapters,
     ]
   );
 
