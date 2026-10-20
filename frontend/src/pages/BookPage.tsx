@@ -123,7 +123,7 @@ function BookSections({ tab }: { tab: BookTab }) {
               <span className="truncate text-sm font-medium">{title}</span>
             </button>
           )}
-          <nav className="scrollbar-thin flex min-w-0 items-stretch gap-1 overflow-x-auto" aria-label="Book sections">
+          <nav className="flex min-w-0 items-stretch gap-1" aria-label="Book sections">
             {TABS.map((item) => {
               const count = item.value === "chapters" ? chapters.length : item.value === "glossary" ? glossary.length : null;
               return (
