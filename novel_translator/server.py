@@ -1,5 +1,6 @@
 import argparse
 import gzip
+import hashlib
 import json
 import mimetypes
 import os
@@ -49,6 +50,7 @@ from .openrouter import openrouter_model_providers
 from .errors import AppError
 from .epub import build_translated_epub
 from .glossary import load_glossary, save_glossary
+from .remote_browser import remote_browser
 from .translation import populate_glossary_for_chapter, translate_chapter
 from .usage import current_usage, reset_usage
 
@@ -226,6 +228,15 @@ class Handler(BaseHTTPRequestHandler):
             if parsed.path == "/api/qidian-auth":
                 self.handle_qidian_auth(method)
                 return
+            if method == "GET" and parsed.path == "/api/browser/frame":
+                self.handle_browser_frame()
+                return
+            if method == "POST" and parsed.path == "/api/browser/events":
+                events = self.body_json().get("events", [])
+                if not isinstance(events, list):
+                    raise AppError("events must be a list.")
+                self.json(remote_browser.call(lambda session: session.handle_events(events)))
+                return
             if parsed.path == "/api/chapter":
                 query = urllib.parse.parse_qs(parsed.query)
                 if method == "GET":
@@ -373,6 +384,23 @@ class Handler(BaseHTTPRequestHandler):
             self.json(qidian_auth.clear_login())
         else:
             raise AppError("action must be 'set_cookies' or 'logout'.")
+
+    def handle_browser_frame(self) -> None:
+        image, state = remote_browser.call(lambda session: session.frame())
+        etag = f'"{hashlib.sha1(image).hexdigest()}"'
+        unchanged = self.headers.get("If-None-Match") == etag
+        self.send_response(304 if unchanged else 200)
+        self.send_header("ETag", etag)
+        # json.dumps escapes non-ASCII, so page titles are safe in a header.
+        self.send_header("X-Browser-State", json.dumps(state))
+        self.no_cache_headers()
+        if unchanged:
+            self.end_headers()
+            return
+        self.send_header("Content-Type", "image/jpeg")
+        self.send_header("Content-Length", str(len(image)))
+        self.end_headers()
+        self.wfile.write(image)
 
     def handle_scrape(self, method: str) -> None:
         if method == "GET":
@@ -649,6 +677,7 @@ def run_server(host: str, port: int) -> None:
         if server is not None:
             server.server_close()
         close_codex()
+        remote_browser.close()
         release_server_lock(instance_lock)
 
 

@@ -191,3 +191,20 @@ export type BulkTranslationState = {
 export type QidianAuthState = {
   logged_in: boolean;
 };
+
+export type BrowserState = {
+  url: string;
+  title: string;
+  tabs: number;
+  qidian_logged_in: boolean;
+  error?: string;
+};
+
+export type BrowserEvent =
+  | { type: "mousemove" | "mousedown" | "mouseup"; x: number; y: number; button?: "left" | "middle" | "right"; clicks?: number }
+  | { type: "wheel"; x: number; y: number; dx: number; dy: number }
+  | { type: "type" | "text"; text: string }
+  | { type: "press"; key: string }
+  | { type: "goto"; url: string }
+  | { type: "back" | "forward" | "reload" | "close_tab" }
+  | { type: "resize"; width: number; height: number };

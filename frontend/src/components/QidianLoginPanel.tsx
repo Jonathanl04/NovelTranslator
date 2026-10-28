@@ -1,5 +1,6 @@
 import { useState } from "react";
-import { LogOut } from "lucide-react";
+import { Link } from "react-router-dom";
+import { Globe, LogOut } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import type { QidianAuthState } from "@/types";
@@ -41,9 +42,17 @@ export function QidianLoginPanel({
               Log out
             </Button>
           ) : (
-            <Button type="button" variant="outline" size="sm" onClick={() => setOpen((v) => !v)}>
-              {open ? "Cancel" : "Paste cookies"}
-            </Button>
+            <>
+              <Button type="button" variant="ghost" size="sm" onClick={() => setOpen((v) => !v)}>
+                {open ? "Cancel" : "Paste cookies"}
+              </Button>
+              <Button asChild variant="outline" size="sm">
+                <Link to={`/browser?url=${encodeURIComponent("https://www.qidian.com/")}`}>
+                  <Globe />
+                  Log in with browser
+                </Link>
+              </Button>
+            </>
           )}
         </div>
       </div>

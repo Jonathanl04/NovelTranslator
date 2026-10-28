@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { bookPath, getStoredNovel, readPath, storeNovel } from "@/appUtils";
 import { cn } from "@/lib/utils";
 import { BookPage } from "@/pages/BookPage";
+import { BrowserPage } from "@/pages/BrowserPage";
 import { HomePage } from "@/pages/HomePage";
 import { LibraryPage } from "@/pages/LibraryPage";
 import { ReaderPage } from "@/pages/ReaderPage";
@@ -29,6 +30,7 @@ export function App() {
             <Route path="books" element={<LibraryPage />} />
             <Route path="book" element={<BookPage />} />
             <Route path="read" element={<ReaderPage />} />
+            <Route path="browser" element={<BrowserPage />} />
             <Route path="settings" element={<SettingsScreen />} />
             <Route path="translate" element={<LegacyTranslateRedirect />} />
             <Route path="glossary" element={<LegacyGlossaryRedirect />} />

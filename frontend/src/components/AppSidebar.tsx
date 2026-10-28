@@ -3,6 +3,7 @@ import { Link, NavLink, useLocation } from "react-router-dom";
 import {
   BookOpen,
   Download,
+  Globe,
   Languages,
   Library,
   Loader2,
@@ -79,6 +80,7 @@ export function AppSidebar({ collapsed, mobileOpen, darkMode, onToggleCollapsed,
         <nav className="grid gap-0.5 px-2">
           <SidebarLink to="/" end icon={Plus} label="Add book" compact={compact} />
           <SidebarLink to="/books" icon={Library} label="Library" compact={compact} />
+          <SidebarLink to="/browser" icon={Globe} label="Browser" compact={compact} />
         </nav>
 
         <RecentBooks compact={compact} />

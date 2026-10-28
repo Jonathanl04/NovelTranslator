@@ -75,6 +75,14 @@ def set_cookies_from_string(cookie_str: str) -> dict[str, object]:
     return get_state()
 
 
+def save_browser_cookies(cookies: list[dict]) -> bool:
+    """Keep a logged-in browser session's cookies; returns True when saved."""
+    if not _has_auth_cookies(cookies) or cookies == load_cookies():
+        return False
+    save_cookies(cookies)
+    return True
+
+
 def clear_login() -> dict[str, object]:
     if COOKIES_PATH.exists():
         COOKIES_PATH.unlink()

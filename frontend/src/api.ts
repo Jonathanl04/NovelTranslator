@@ -1,4 +1,6 @@
 import type {
+  BrowserEvent,
+  BrowserState,
   BulkItem,
   BulkTranslationState,
   Chapter,
@@ -156,5 +158,10 @@ export const api = {
     request<QidianAuthState>("/api/qidian-auth", {
       method: "POST",
       body: JSON.stringify({ action: "logout" }),
+    }),
+  browserEvents: (events: BrowserEvent[]) =>
+    request<BrowserState>("/api/browser/events", {
+      method: "POST",
+      body: JSON.stringify({ events }),
     }),
 };

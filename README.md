@@ -104,6 +104,14 @@ docker compose run --rm novel-translator python -m scraper.download_uukanshu htt
 
 Downloaders save chapters and available cover art under the novel's `source/` directory.
 
+### Browser
+
+The **Browser** page in the sidebar shows a Chromium running on the server. Click, type,
+scroll and paste into it to browse or log in to sites. Its profile is kept in
+`data/browser-profile/`, so sign-ins persist between sessions, and logging in to Qidian
+there saves the session for Qidian downloads automatically. Chromium closes after 10 idle
+minutes and reopens on the next visit.
+
 ### Switching sources mid-book
 
 A book's **Sources** tab shows its current link and lets you change it at any point, for

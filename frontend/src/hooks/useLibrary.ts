@@ -184,14 +184,20 @@ export function useLibrary(onStatus: (message: string, isError?: boolean) => voi
     catch (error) { onStatus(errorMessage(error), true); }
   }, [onStatus]);
 
+  // The Browser page saves Qidian cookies on the server as you log in there.
+  const refreshQidianAuth = useCallback(async () => {
+    try { setQidianAuth(await api.qidianAuth()); }
+    catch (error) { onStatus(errorMessage(error), true); }
+  }, [onStatus]);
+
   const recentBooks = useMemo(() => recent.filter((name) => name in metadataByName), [metadataByName, recent]);
 
   return useMemo(() => ({
     cancelScrape, deleteBook, loaded, loadMetadata, logoutQidian, metadataByName, novels, qidianAuth, recentBooks, refresh,
-    runScrape, saveQidianCookies, scrapeState, touchRecent,
+    refreshQidianAuth, runScrape, saveQidianCookies, scrapeState, touchRecent,
   }), [
     cancelScrape, deleteBook, loaded, loadMetadata, logoutQidian, metadataByName, novels, qidianAuth, recentBooks, refresh,
-    runScrape, saveQidianCookies, scrapeState, touchRecent,
+    refreshQidianAuth, runScrape, saveQidianCookies, scrapeState, touchRecent,
   ]);
 }
 
