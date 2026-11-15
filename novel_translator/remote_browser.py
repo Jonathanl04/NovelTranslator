@@ -7,7 +7,9 @@ the Qidian downloader reads them.
 
 from __future__ import annotations
 
+import os
 import queue
+import socket
 import threading
 import time
 import urllib.parse
@@ -35,6 +37,23 @@ Job = Callable[["BrowserSession"], Any]
 
 def profile_dir():
     return settings.DATA_ROOT / "browser-profile"
+
+
+def clear_foreign_profile_lock() -> None:
+    """Drops a profile lock left by another host, which Chromium won't take over.
+
+    The lock is a "hostname-pid" symlink. Recreating the Docker container while
+    Chromium runs leaves one behind that names the old container's hostname, and
+    Chromium then exits on every launch. It recovers locks from this host itself.
+    """
+    lock = profile_dir() / "SingletonLock"
+    try:
+        owner = os.readlink(lock).rpartition("-")[0]
+    except OSError:
+        return
+    if owner != socket.gethostname():
+        for name in ("SingletonLock", "SingletonCookie", "SingletonSocket"):
+            (profile_dir() / name).unlink(missing_ok=True)
 
 
 def normalize_url(raw: str) -> str:
@@ -242,6 +261,7 @@ class RemoteBrowser:
 
             with sync_playwright() as pw:
                 profile_dir().mkdir(parents=True, exist_ok=True)
+                clear_foreign_profile_lock()
                 context = pw.chromium.launch_persistent_context(
                     str(profile_dir()),
                     channel="chromium",

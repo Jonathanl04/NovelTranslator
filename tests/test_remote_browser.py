@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import os
+import socket
 import sys
 import threading
 import time
@@ -137,6 +139,36 @@ class HelperTests(RemoteBrowserTestCase):
         self.assertTrue(qidian_auth.save_browser_cookies(AUTH_COOKIES))
         self.assertEqual(qidian_auth.load_cookies(), AUTH_COOKIES)
         self.assertFalse(qidian_auth.save_browser_cookies(AUTH_COOKIES))
+
+
+class ProfileLockTests(RemoteBrowserTestCase):
+    def lock_profile(self, owner: str) -> Path:
+        profile = remote_browser.profile_dir()
+        profile.mkdir(parents=True)
+        os.symlink(f"{owner}-9073", profile / "SingletonLock")
+        os.symlink("1234", profile / "SingletonCookie")
+        os.symlink("/tmp/gone/SingletonSocket", profile / "SingletonSocket")
+        (profile / "Local State").write_text("{}", encoding="utf-8")
+        return profile
+
+    def test_lock_from_another_host_is_cleared_and_the_profile_kept(self) -> None:
+        profile = self.lock_profile("old-container")
+        launches: list[FakeContext] = []
+        browser = RemoteBrowser()
+        self.addCleanup(browser.close)
+        with fake_patchright(launches):
+            browser.call(lambda session: None)
+        self.assertEqual(sorted(path.name for path in profile.iterdir()), ["Local State"])
+
+    def test_lock_from_this_host_is_left_for_chromium(self) -> None:
+        profile = self.lock_profile(socket.gethostname())
+        remote_browser.clear_foreign_profile_lock()
+        self.assertTrue((profile / "SingletonLock").is_symlink())
+        self.assertTrue((profile / "SingletonSocket").is_symlink())
+
+    def test_no_lock_is_fine(self) -> None:
+        remote_browser.profile_dir().mkdir(parents=True)
+        remote_browser.clear_foreign_profile_lock()
 
 
 class BrowserSessionTests(RemoteBrowserTestCase):
