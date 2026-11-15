@@ -26,7 +26,7 @@ class ChapterAccessError(RuntimeError):
 
 
 class ChapterObfuscationError(RuntimeError):
-    """Raised when Qidian serves content that requires font/OCR decoding."""
+    """Raised when protected content cannot be decoded confidently."""
 
 
 class QidianCaptchaError(RuntimeError):
@@ -192,6 +192,7 @@ def _assert_chapter_accessible(soup: BeautifulSoup, fallback_title: str) -> None
         ".j_locked",
         ".nologin-tips",
         ".no-auth-tips",
+        "main.content.lock-mask",
     ]
     for sel in lock_selectors:
         if soup.select_one(sel):
@@ -214,8 +215,25 @@ def _assert_chapter_accessible(soup: BeautifulSoup, fallback_title: str) -> None
         except (json.JSONDecodeError, AttributeError, TypeError):
             pass
 
+    info = _chapter_info(soup)
+    if (info.get("vipStatus") in (1, "1") and info.get("isBuy") in (0, "0")
+            and info.get("limitFree") not in (1, "1")):
+        raise ChapterAccessError(
+            f"Chapter '{fallback_title}' is a subscription preview; full chapter access is required."
+        )
 
-def extract_chapter_text(html: str, fallback_title: str) -> tuple[str, str]:
+
+def _chapter_info(soup: BeautifulSoup) -> dict:
+    tag = soup.find("script", id="vite-plugin-ssr_pageContext")
+    if tag and tag.string:
+        try:
+            return json.loads(tag.string)["pageContext"]["pageProps"]["pageData"]["chapterInfo"]
+        except (ValueError, KeyError, TypeError):
+            pass
+    return {}
+
+
+def extract_chapter_text(html: str, fallback_title: str, *, decoded_content: str | None = None) -> tuple[str, str]:
     _assert_not_captcha(html)
     soup = BeautifulSoup(html, "html.parser")
 
@@ -241,23 +259,70 @@ def extract_chapter_text(html: str, fallback_title: str) -> tuple[str, str]:
     # not silently persist that poisoned text as if it were valid Chinese.
     classes = set(content_node.get("class", []))
     if "r-font-encrypt" in classes:
-        raise ChapterObfuscationError(
-            f"Chapter '{fallback_title}' uses Qidian's protected-font format. "
-            "Its DOM text is intentionally corrupted and requires glyph OCR; "
-            "this scraper cannot safely extract it yet."
-        )
+        if decoded_content is None:
+            raise ChapterObfuscationError(
+                f"Chapter '{fallback_title}' uses Qidian's protected-font format. "
+                "It must be decoded in the browser before extracting text."
+            )
+        if not decoded_content.strip():
+            raise ChapterObfuscationError(f"Empty decoded chapter: {fallback_title}")
+        return title, decoded_content.strip()
 
-    for tag in content_node.find_all(["script", "style", "aside"]):
+    for tag in content_node.select("script, style, aside, .review, .sy-0"):
         tag.decompose()
 
-    lines = clean_lines(content_node.get_text("\n"))
-    # Drop the title echo and bare numbers (inline paragraph-comment counts)
-    lines = [line for line in lines if line != title and not re.fullmatch(r"\d+", line)]
+    for br in content_node.find_all("br"):
+        br.replace_with("\n")
+    paragraphs = content_node.find_all("p", recursive=False)
+    raw = "\n".join(p.get_text() for p in paragraphs) if paragraphs else content_node.get_text()
+    lines = [line for line in clean_lines(raw) if line != title]
 
     content = "\n".join(lines).strip()
     if not content:
         raise RuntimeError(f"Empty chapter page for {fallback_title}")
     return title, content
+
+
+def _fetch_chapter(ctx, url: str, fallback_title: str) -> tuple[str, str]:
+    page = ctx.new_page()
+    try:
+        page.goto(url, wait_until="domcontentloaded", timeout=60_000)
+        try:
+            page.wait_for_selector("main.content", timeout=10_000)
+        except Exception:
+            pass
+        page.wait_for_timeout(2_000)
+        html = page.content()
+        try:
+            return extract_chapter_text(html, fallback_title)
+        except ChapterObfuscationError:
+            pass
+
+        from scraper.qidian_fonts import decode_paragraphs
+
+        info = _chapter_info(BeautifulSoup(html, "html.parser"))
+        try:
+            random_font = info["randomFont"]
+            if isinstance(random_font, str):
+                random_font = json.loads(random_font)
+            random_data = bytes(random_font["data"])
+            # Fetch through the authenticated context; never forward cookies
+            # manually to a font host or attempt to buy a locked chapter.
+            font_url = info["fixedFontWoff2"]
+            if urlparse(font_url).scheme != "https" or urlparse(font_url).hostname != "qdfont.qidian.com":
+                raise ValueError("Unexpected Qidian font URL.")
+            response = ctx.request.get(font_url, timeout=30_000)
+            if not response.ok:
+                raise ValueError("Qidian's chapter font could not be downloaded.")
+            paragraphs = page.evaluate(Path(__file__).with_name("qidian_layout.js").read_text(encoding="utf-8"))
+            content = decode_paragraphs(paragraphs, [response.body(), random_data])
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ChapterObfuscationError(
+                f"Could not safely decode protected chapter '{fallback_title}': {exc}"
+            ) from exc
+        return extract_chapter_text(html, fallback_title, decoded_content=content)
+    finally:
+        page.close()
 
 
 def download_cover(cover_url: str | None, output_dir: Path) -> None:
@@ -380,13 +445,7 @@ def download_range(
                         }
                     )
 
-                page_html = _page_fetch(
-                    ctx,
-                    chapter_url,
-                    wait_selector="#j-readContent, .j_readContent, .read-content",
-                    wait_ms=2_000,
-                )
-                title, content = extract_chapter_text(page_html, fallback_title)
+                title, content = _fetch_chapter(ctx, chapter_url, fallback_title)
                 file_name = f"{chapter_number:03d}_{safe_name(title)}.txt"
                 remove_existing_chapter_files(book_output_dir, chapter_number)
                 (book_output_dir / file_name).write_text(f"{title}\n\n{content}\n", encoding="utf-8")

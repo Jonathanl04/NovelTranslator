@@ -1,4 +1,7 @@
 beautifulsoup4
+fonttools[woff]
+numpy
+pillow
 curl_cffi
 openai-codex
 requests
