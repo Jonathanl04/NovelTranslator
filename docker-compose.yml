@@ -5,6 +5,8 @@ services:
     environment:
       NOVEL_TRANSLATOR_DATA_DIR: /data
       NOVEL_TRANSLATOR_CONFIG_PATH: /data/translator_config.json
+      # Keep the Codex sign-in on the data volume so rebuilds do not sign out.
+      CODEX_HOME: /data/codex
     ports:
       - "8765:8765"
     volumes:

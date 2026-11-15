@@ -7,12 +7,18 @@ WORKDIR /app
 
 RUN useradd --create-home --shell /usr/sbin/nologin appuser
 
+# Playwright's bundled Node needs libatomic, which the slim image omits.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends libatomic1 \
+    && rm -rf /var/lib/apt/lists/*
+
 COPY requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt \
     && scrapling install
 
 USER appuser
-RUN patchright install chromium
+RUN patchright install chromium \
+    && playwright install chromium
 USER root
 
 FROM node:24-alpine AS frontend-build
