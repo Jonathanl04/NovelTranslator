@@ -44,7 +44,9 @@ def build_translated_epub(
     book_id = f"urn:uuid:{uuid.uuid5(uuid.NAMESPACE_URL, safe_novel)}"
 
     buffer = BytesIO()
-    with zipfile.ZipFile(buffer, "w") as archive:
+    # Chapter text deflates to well under half its size; the mimetype entry
+    # stays stored because the EPUB spec requires it.
+    with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED) as archive:
         archive.writestr(
             zipfile.ZipInfo("mimetype", (1980, 1, 1, 0, 0, 0)),
             "application/epub+zip",

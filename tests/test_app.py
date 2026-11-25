@@ -682,6 +682,8 @@ class TranslatorAppTests(unittest.TestCase):
             with zipfile.ZipFile(BytesIO(raw)) as epub:
                 self.assertEqual(epub.namelist()[0], "mimetype")
                 self.assertEqual(epub.read("mimetype"), b"application/epub+zip")
+                self.assertEqual(epub.getinfo("mimetype").compress_type, zipfile.ZIP_STORED)
+                self.assertEqual(epub.getinfo("OEBPS/nav.xhtml").compress_type, zipfile.ZIP_DEFLATED)
                 self.assertIn("OEBPS/images/cover.jpg", epub.namelist())
                 self.assertEqual(epub.read("OEBPS/images/cover.jpg"), b"cover")
                 nav = epub.read("OEBPS/nav.xhtml").decode("utf-8")
@@ -1467,7 +1469,7 @@ class TranslatorAppTests(unittest.TestCase):
         )
 
         self.assertIn("Export EPUB", app_source)
-        self.assertIn("disabled={!canExport}", app_source)
+        self.assertIn("disabled={!canExport || exportProgress !== null}", app_source)
         self.assertNotIn("disabled={!canExport || busy}", app_source)
         self.assertIn("exportEpub", app_source)
         self.assertIn("exportEpubUrl", api_source)

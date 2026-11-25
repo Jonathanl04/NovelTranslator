@@ -1,6 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { Link, Navigate, useNavigate, useSearchParams } from "react-router-dom";
-import { BookOpen, Download, Library, Trash2 } from "lucide-react";
+import { BookOpen, Download, Library, Loader2, Trash2 } from "lucide-react";
 import { BookCover } from "@/components/BookCover";
 import { EmptyState, Page, PageSpinner, ProgressBar } from "@/components/Page";
 import { Button } from "@/components/ui/button";
@@ -157,7 +157,7 @@ function BookSections({ tab }: { tab: BookTab }) {
 }
 
 function BookHero() {
-  const { novel, metadata, chapters, chaptersLoaded, translatedCount, exportEpub } = useBook();
+  const { novel, metadata, chapters, chaptersLoaded, translatedCount, exportEpub, exportProgress } = useBook();
   const { deleteBook } = useLibraryContext();
   const navigate = useNavigate();
   const title = displayTitle(metadata, novel);
@@ -200,9 +200,19 @@ function BookHero() {
                 {resumeChapter ? `Continue · Ch. ${chapterNumber(resumeChapter.filename) || ""}` : "Start reading"}
               </Link>
             </Button>
-            <Button type="button" variant="outline" size="lg" disabled={!canExport} onClick={exportEpub}>
-              <Download />
-              Export EPUB
+            <Button
+              type="button"
+              variant="outline"
+              size="lg"
+              disabled={!canExport || exportProgress !== null}
+              onClick={exportEpub}
+            >
+              {exportProgress === null ? <Download /> : <Loader2 className="animate-spin" />}
+              {exportProgress === null
+                ? "Export EPUB"
+                : Number.isNaN(exportProgress) || exportProgress === 0
+                  ? "Exporting…"
+                  : `Exporting… ${Math.round(exportProgress * 100)}%`}
             </Button>
             <Button
               type="button"

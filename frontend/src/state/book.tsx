@@ -44,6 +44,8 @@ type BookState = {
   runTranslate: (mode: Exclude<BulkMode, "name">, filenames: string[]) => Promise<void>;
   abortBulkTranslation: () => Promise<void>;
   exportEpub: () => Promise<void>;
+  /** Download progress 0-1 while an export runs (NaN when the size is unknown), else null. */
+  exportProgress: number | null;
   reloadChapters: () => Promise<void>;
   /** Deletes without asking; callers confirm first. Resolves true on success. */
   deleteChapters: (filenames: string[]) => Promise<boolean>;
@@ -59,6 +61,8 @@ export function BookProvider({ novel, children }: { novel: string; children: Rea
   const [loadError, setLoadError] = useState("");
   const [glossary, setGlossary] = useState<GlossaryEntry[]>([]);
   const bookLoadId = useRef(0);
+  const [exportProgress, setExportProgress] = useState<number | null>(null);
+  const exportingRef = useRef(false);
   const novelRef = useRef(novel);
   novelRef.current = novel;
 
@@ -219,15 +223,16 @@ export function BookProvider({ novel, children }: { novel: string; children: Rea
   }, [glossary, novel, showStatus]);
 
   const exportEpub = useCallback(async () => {
-    if (!novel) return;
+    if (!novel || exportingRef.current) return;
+    exportingRef.current = true;
+    setExportProgress(0);
     try {
-      showStatus("Preparing EPUB export...");
       const response = await fetch(api.exportEpubUrl(novel));
       if (!response.ok) {
         const data = await response.json().catch(() => ({}));
         throw new Error(data.error || "EPUB export failed");
       }
-      const blob = await response.blob();
+      const blob = await readWithProgress(response, setExportProgress);
       const disposition = response.headers.get("Content-Disposition") || "";
       const filename = decodeContentDispositionFilename(disposition) || `${novel}.epub`;
       const url = URL.createObjectURL(blob);
@@ -237,10 +242,14 @@ export function BookProvider({ novel, children }: { novel: string; children: Rea
       document.body.appendChild(link);
       link.click();
       link.remove();
-      URL.revokeObjectURL(url);
+      // Revoking right after click() can cancel the save in some browsers.
+      window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
       showStatus(`Exported ${filename}.`);
     } catch (caught) {
       showStatus(errorMessage(caught), true);
+    } finally {
+      exportingRef.current = false;
+      setExportProgress(null);
     }
   }, [novel, showStatus]);
 
@@ -249,15 +258,32 @@ export function BookProvider({ novel, children }: { novel: string; children: Rea
     () => ({
       novel, metadata, chapters, chaptersLoaded, loadError, translatedCount, glossary, setGlossary, saveGlossary,
       bulk, busy, queueActive, counts, itemByFile, runTranslate, abortBulkTranslation, exportEpub, reloadChapters,
-      deleteChapters,
+      deleteChapters, exportProgress,
     }),
     [
       novel, metadata, chapters, chaptersLoaded, loadError, translatedCount, glossary, saveGlossary, bulk, busy,
       queueActive, counts, itemByFile, runTranslate, abortBulkTranslation, exportEpub, reloadChapters, deleteChapters,
+      exportProgress,
     ]
   );
 
   return <BookContext.Provider value={value}>{children}</BookContext.Provider>;
+}
+
+async function readWithProgress(response: Response, onProgress: (fraction: number) => void): Promise<Blob> {
+  const total = Number(response.headers.get("Content-Length")) || 0;
+  if (!response.body) return response.blob();
+  const reader = response.body.getReader();
+  const parts: Uint8Array[] = [];
+  let loaded = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    parts.push(value);
+    loaded += value.byteLength;
+    onProgress(total ? loaded / total : NaN);
+  }
+  return new Blob(parts as BlobPart[], { type: response.headers.get("Content-Type") || "application/epub+zip" });
 }
 
 export function useBook() {

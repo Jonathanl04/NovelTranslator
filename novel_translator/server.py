@@ -290,6 +290,9 @@ class Handler(BaseHTTPRequestHandler):
             raise AppError("Not found.", 404)
         except AppError as exc:
             self.json({"error": str(exc)}, exc.status)
+        except (BrokenPipeError, ConnectionResetError):
+            # The browser went away mid-response; there is no one left to answer.
+            return
         except Exception as exc:
             self.json({"error": f"Unexpected error: {exc}"}, 500)
 
