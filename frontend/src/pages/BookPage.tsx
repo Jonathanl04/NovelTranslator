@@ -48,9 +48,12 @@ export function BookPage() {
           title="This book could not be opened"
           description={book.loadError}
           action={
-            <Button asChild variant="outline">
-              <Link to="/books">Back to library</Link>
-            </Button>
+            <div className="flex flex-wrap justify-center gap-2">
+              <Button type="button" onClick={book.retryLoad}>Retry loading</Button>
+              <Button asChild variant="outline">
+                <Link to="/books">Back to library</Link>
+              </Button>
+            </div>
           }
         />
       </Page>

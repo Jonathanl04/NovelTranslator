@@ -27,6 +27,10 @@ export function useLibrary(onStatus: (message: string, isError?: boolean) => voi
   const [qidianAuth, setQidianAuth] = useState<QidianAuthState>({ logged_in: false });
   const [recent, setRecent] = useState<string[]>(getRecentBooks);
   const handledScrapeResult = useRef("");
+  const [loadVersion, setLoadVersion] = useState(0);
+  const [loadError, setLoadError] = useState("");
+  const reload = useCallback(() => setLoadVersion((version) => version + 1), []);
+  const dismissLoadError = useCallback(() => setLoadError(""), []);
 
   const applyLibrary = useCallback((library: { novels: string[]; metadata: Record<string, NovelMetadata> }) => {
     setNovels(library.novels);
@@ -49,6 +53,7 @@ export function useLibrary(onStatus: (message: string, isError?: boolean) => voi
     Promise.all([api.libraryMetadata(), api.scrapeState(), api.qidianAuth()])
       .then(([library, nextScrapeState, nextQidianAuth]) => {
         if (!active) return;
+        setLoadError("");
         applyLibrary(library);
         setScrapeState(nextScrapeState);
         setQidianAuth(nextQidianAuth);
@@ -56,10 +61,10 @@ export function useLibrary(onStatus: (message: string, isError?: boolean) => voi
       .catch((error) => {
         if (!active) return;
         setLoaded(true);
-        onStatus(errorMessage(error), true);
+        setLoadError(errorMessage(error));
       });
     return () => { active = false; };
-  }, [applyLibrary, onStatus]);
+  }, [applyLibrary, loadVersion, onStatus]);
 
   const pendingTitleSignature = Object.values(metadataByName)
     .filter((metadata) =>
@@ -193,11 +198,11 @@ export function useLibrary(onStatus: (message: string, isError?: boolean) => voi
   const recentBooks = useMemo(() => recent.filter((name) => name in metadataByName), [metadataByName, recent]);
 
   return useMemo(() => ({
-    cancelScrape, deleteBook, loaded, loadMetadata, logoutQidian, metadataByName, novels, qidianAuth, recentBooks, refresh,
-    refreshQidianAuth, runScrape, saveQidianCookies, scrapeState, touchRecent,
+    cancelScrape, deleteBook, dismissLoadError, loaded, loadError, loadMetadata, logoutQidian, metadataByName, novels, qidianAuth, recentBooks, refresh,
+    refreshQidianAuth, reload, runScrape, saveQidianCookies, scrapeState, touchRecent,
   }), [
-    cancelScrape, deleteBook, loaded, loadMetadata, logoutQidian, metadataByName, novels, qidianAuth, recentBooks, refresh,
-    refreshQidianAuth, runScrape, saveQidianCookies, scrapeState, touchRecent,
+    cancelScrape, deleteBook, dismissLoadError, loaded, loadError, loadMetadata, logoutQidian, metadataByName, novels, qidianAuth, recentBooks, refresh,
+    refreshQidianAuth, reload, runScrape, saveQidianCookies, scrapeState, touchRecent,
   ]);
 }
 

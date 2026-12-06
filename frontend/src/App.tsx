@@ -49,7 +49,7 @@ function routeBookFrom(pathname: string, searchParams: URLSearchParams) {
 function Shell() {
   const location = useLocation();
   const [searchParams] = useSearchParams();
-  const { loaded, novels } = useLibraryContext();
+  const { dismissLoadError, loaded, loadError, novels, reload } = useLibraryContext();
   const routeBook = routeBookFrom(location.pathname, searchParams);
   const [currentBook, setCurrentBook] = useState(() => routeBook || getStoredNovel());
   const [darkMode, setDarkMode] = useState(() => document.documentElement.classList.contains("dark"));
@@ -115,6 +115,13 @@ function Shell() {
               <Languages className="size-4 text-muted-foreground" />
               <span className="text-sm font-semibold">Novel Translator</span>
             </header>
+          )}
+          {loadError && (
+            <div role="alert" className="m-3 flex flex-wrap items-center gap-3 rounded-lg border border-destructive bg-card p-3 text-sm">
+              <p className="min-w-0 flex-1 whitespace-pre-wrap break-words text-destructive">{loadError}</p>
+              <Button type="button" variant="outline" size="sm" onClick={reload}>Retry loading</Button>
+              <Button type="button" variant="ghost" size="sm" onClick={dismissLoadError}>Dismiss</Button>
+            </div>
           )}
           <main className="min-w-0">
             <Suspense fallback={<PageSpinner />}>

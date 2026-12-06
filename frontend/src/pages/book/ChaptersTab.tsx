@@ -13,7 +13,7 @@ import type { BulkItem, Chapter } from "@/types";
 export function ChaptersTab() {
   const {
     novel, chapters, chaptersLoaded, translatedCount, bulk, busy, queueActive, counts, itemByFile, runTranslate,
-    abortBulkTranslation, deleteChapters,
+    abortBulkTranslation, retryFailedChapters, deleteChapters,
   } = useBook();
   const navigate = useNavigate();
   const toolbarSlot = useContext(BookToolbarSlot);
@@ -151,6 +151,11 @@ export function ChaptersTab() {
               <Button type="button" variant="destructive" size="sm" className="ml-auto" onClick={abortBulkTranslation}>
                 <Ban />
                 Abort
+              </Button>
+            )}
+            {!queueActive && counts.failed > 0 && (
+              <Button type="button" variant="outline" size="sm" className="ml-auto" disabled={busy} onClick={() => void retryFailedChapters()}>
+                Retry failed chapters
               </Button>
             )}
           </div>

@@ -63,6 +63,20 @@ export function ReaderPage() {
 
   if (!routeBook) return <Navigate to="/books" replace />;
   if (book.novel !== routeBook || !book.chaptersLoaded) return <PageSpinner />;
+  if (book.loadError) {
+    return (
+      <Page>
+        <EmptyState
+          icon={<List />}
+          title="This book could not be opened"
+          description={book.loadError}
+          action={
+            <Button type="button" onClick={book.retryLoad}>Retry loading</Button>
+          }
+        />
+      </Page>
+    );
+  }
   if (book.chapters.length === 0) {
     return (
       <Page>
@@ -98,6 +112,7 @@ function ReaderView({ index }: { index: number }) {
   const [initialProgress] = useState(() => getReadingProgress(novel));
   const [detail, setDetail] = useState<ChapterDetail | null>(null);
   const [loadError, setLoadError] = useState("");
+  const [loadAttempt, setLoadAttempt] = useState(0);
   const articleRef = useRef<HTMLElement>(null);
   const progressBarRef = useRef<HTMLDivElement>(null);
   const restored = useRef(false);
@@ -123,7 +138,7 @@ function ReaderView({ index }: { index: number }) {
       });
     return () => { active = false; };
     // Sizes change when a translation lands, which reloads the text in place.
-  }, [chapter, novel]);
+  }, [chapter, loadAttempt, novel]);
 
   useEffect(() => {
     if (detail && next) loadChapter(novel, next).catch(() => undefined);
@@ -247,7 +262,10 @@ function ReaderView({ index }: { index: number }) {
           />
         )}
         {loadError ? (
-          <p className="py-20 text-center text-sm text-destructive">{loadError}</p>
+          <div className="grid justify-items-center gap-3 py-20 text-center text-sm">
+            <p className="text-destructive">{loadError}</p>
+            <Button type="button" variant="outline" onClick={() => setLoadAttempt((attempt) => attempt + 1)}>Retry loading</Button>
+          </div>
         ) : !detail ? (
           <ReaderSkeleton />
         ) : (

@@ -35,6 +35,8 @@ export function SettingsScreen() {
       openrouterApiKey={settings.openrouterApiKey}
       config={settings.config}
       usage={settings.usage}
+      saving={settings.saving}
+      saveError={settings.saveError}
       onOpenrouterApiKeyChange={settings.setOpenrouterApiKey}
       onConfigChange={settings.updateConfig}
       onSaveConfig={settings.save}
@@ -47,6 +49,8 @@ export function SettingsPage({
   openrouterApiKey,
   config,
   usage,
+  saving,
+  saveError,
   onOpenrouterApiKeyChange,
   onConfigChange,
   onSaveConfig,
@@ -55,6 +59,8 @@ export function SettingsPage({
   openrouterApiKey: string;
   config: Config;
   usage: Usage;
+  saving: boolean;
+  saveError: string;
   onOpenrouterApiKeyChange: (value: string) => void;
   onConfigChange: (patch: Partial<Config>) => void;
   onSaveConfig: (patch?: Partial<Config>) => void | Promise<void>;
@@ -251,6 +257,13 @@ export function SettingsPage({
 
   return (
     <Page className="grid max-w-4xl gap-4">
+        {saving && <p role="status" className="text-sm text-muted-foreground">Saving settings...</p>}
+        {saveError && (
+          <div role="alert" className="flex flex-wrap items-center gap-3 rounded-lg border border-destructive p-3 text-sm">
+            <p className="min-w-0 flex-1 break-words text-destructive">{saveError}</p>
+            <Button type="button" variant="outline" disabled={saving} onClick={() => onSaveConfig()}>Retry saving</Button>
+          </div>
+        )}
         <div className="mb-2">
           <h1 className="text-2xl font-semibold tracking-tight">Settings</h1>
           <p className="mt-1 text-sm text-muted-foreground">API key, models, and token usage.</p>
@@ -642,7 +655,8 @@ function ModelProviderEditor({
   const selectedChoiceIndex = choices.findIndex(
     (item) => item.model === model && item.provider === provider
   );
-  const selectedChoiceValue = selectedChoiceIndex >= 0 ? String(selectedChoiceIndex) : "custom";
+  const selectedChoiceValue =
+    selectedChoiceIndex >= 0 ? String(selectedChoiceIndex) : model ? "custom" : "";
 
   return (
     <div className={plain ? "grid gap-3" : "grid gap-3 rounded-md border p-3"}>
@@ -654,7 +668,7 @@ function ModelProviderEditor({
               <SelectValue placeholder="Select model" />
             </SelectTrigger>
             <SelectContent>
-              {selectedChoiceIndex < 0 ? (
+              {selectedChoiceIndex < 0 && model ? (
                 <SelectItem value="custom">{modelLabel({ model, provider })}</SelectItem>
               ) : null}
               {choices.map((item, index) => (
@@ -689,7 +703,7 @@ function modelLabel(model: AddedModel) {
 }
 
 function modelChoices(config: Config) {
-  return [...config.model_presets, ...config.added_models].reduce<AddedModel[]>((items, model) => {
+  return config.added_models.reduce<AddedModel[]>((items, model) => {
     return mergeModels(items, model);
   }, []);
 }

@@ -43,10 +43,14 @@ type BookState = {
   itemByFile: Map<string, BulkItem>;
   runTranslate: (mode: Exclude<BulkMode, "name">, filenames: string[]) => Promise<void>;
   abortBulkTranslation: () => Promise<void>;
+  /** Queues the chapters that failed in the last run again, each in the mode it ran in. */
+  retryFailedChapters: () => Promise<void>;
   exportEpub: () => Promise<void>;
   /** Download progress 0-1 while an export runs (NaN when the size is unknown), else null. */
   exportProgress: number | null;
   reloadChapters: () => Promise<void>;
+  /** Loads the book again from scratch, after loadError. */
+  retryLoad: () => void;
   /** Deletes without asking; callers confirm first. Resolves true on success. */
   deleteChapters: (filenames: string[]) => Promise<boolean>;
 };
@@ -66,11 +70,13 @@ export function BookProvider({ novel, children }: { novel: string; children: Rea
   const novelRef = useRef(novel);
   novelRef.current = novel;
 
-  const refreshGlossary = useCallback(async () => {
-    if (novelRef.current) setGlossary(await api.glossary(novelRef.current));
+  const refreshGlossary = useCallback(async (isCurrent: () => boolean) => {
+    if (!novelRef.current) return;
+    const nextGlossary = await api.glossary(novelRef.current);
+    if (isCurrent()) setGlossary(nextGlossary);
   }, []);
-  const refreshMetadata = useCallback(async () => {
-    if (novelRef.current) await loadMetadata(novelRef.current);
+  const refreshMetadata = useCallback(async (isCurrent: () => boolean) => {
+    if (novelRef.current && isCurrent()) await loadMetadata(novelRef.current);
   }, [loadMetadata]);
 
   const bulk = useBulkTranslation({
@@ -124,6 +130,8 @@ export function BookProvider({ novel, children }: { novel: string; children: Rea
     if (novel) touchRecent(novel);
   }, [loadChapters, novel, touchRecent]);
 
+  const retryLoad = useCallback(() => void loadChapters(novel), [loadChapters, novel]);
+
   const reloadChapters = useCallback(async () => {
     if (!novel) return;
     const nextChapters = await api.chapters(novel);
@@ -166,6 +174,19 @@ export function BookProvider({ novel, children }: { novel: string; children: Rea
     },
     [bulk, busy, chapters, novel, showStatus]
   );
+
+  const retryFailedChapters = useCallback(async () => {
+    if (!novel || busy) return;
+    const queue = bulk.items
+      .filter((item) => item.status === "failed" && item.mode !== "name")
+      .map((item) => ({ ...item, status: "pending" as const, message: undefined }));
+    if (!queue.length) return;
+    try {
+      await bulk.start(queue);
+    } catch (caught) {
+      showStatus(errorMessage(caught), true);
+    }
+  }, [bulk, busy, novel, showStatus]);
 
   const abortBulkTranslation = useCallback(async () => {
     if (!novel || !bulk.running) return;
@@ -257,13 +278,13 @@ export function BookProvider({ novel, children }: { novel: string; children: Rea
   const value = useMemo<BookState>(
     () => ({
       novel, metadata, chapters, chaptersLoaded, loadError, translatedCount, glossary, setGlossary, saveGlossary,
-      bulk, busy, queueActive, counts, itemByFile, runTranslate, abortBulkTranslation, exportEpub, reloadChapters,
-      deleteChapters, exportProgress,
+      bulk, busy, queueActive, counts, itemByFile, runTranslate, abortBulkTranslation, retryFailedChapters, exportEpub,
+      reloadChapters, retryLoad, deleteChapters, exportProgress,
     }),
     [
       novel, metadata, chapters, chaptersLoaded, loadError, translatedCount, glossary, saveGlossary, bulk, busy,
-      queueActive, counts, itemByFile, runTranslate, abortBulkTranslation, exportEpub, reloadChapters, deleteChapters,
-      exportProgress,
+      queueActive, counts, itemByFile, runTranslate, abortBulkTranslation, retryFailedChapters, exportEpub, reloadChapters,
+      retryLoad, deleteChapters, exportProgress,
     ]
   );
 
