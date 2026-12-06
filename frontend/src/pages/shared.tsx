@@ -37,7 +37,7 @@ export function UsageSummary({ usage }: { usage: UsageBucket }) {
 }
 
 
-function formatUsd(value: number) {
+export function formatUsd(value: number) {
   return new Intl.NumberFormat(undefined, {
     style: "currency",
     currency: "USD",

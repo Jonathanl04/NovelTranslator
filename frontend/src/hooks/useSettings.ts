@@ -21,7 +21,7 @@ const emptyConfig: Config = {
   added_models: [],
 };
 
-const emptyUsage: Usage = { total: emptyUsageBucket, by_model: {} };
+const emptyUsage: Usage = { total: emptyUsageBucket, by_model: {}, codex_api_estimates: {} };
 
 function errorMessage(error: unknown) {
   return error instanceof Error ? error.message : String(error);

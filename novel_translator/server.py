@@ -46,7 +46,7 @@ from .codex_backend import (
     logout_codex,
     start_codex_login,
 )
-from .openrouter import openrouter_model_providers
+from .openrouter import codex_api_cost_estimates, openrouter_model_providers
 from .errors import AppError
 from .epub import build_translated_epub
 from .glossary import load_glossary, save_glossary
@@ -345,12 +345,13 @@ class Handler(BaseHTTPRequestHandler):
 
     def handle_usage(self, method: str) -> None:
         if method == "GET":
-            self.json(current_usage())
-            return
-        if method == "POST":
-            self.json(reset_usage())
-            return
-        raise AppError("Method not allowed.", 405)
+            usage = current_usage()
+        elif method == "POST":
+            usage = reset_usage()
+        else:
+            raise AppError("Method not allowed.", 405)
+        usage["codex_api_estimates"] = codex_api_cost_estimates(usage["by_model"])
+        self.json(usage)
 
     def handle_bulk_translate(self, method: str, novel: str) -> None:
         if method == "GET":

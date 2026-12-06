@@ -1,5 +1,5 @@
 import { KeyRound, Loader2, LogIn, LogOut, Plus, RefreshCw, Save, Settings, Smartphone, Trash2, WalletCards } from "lucide-react";
-import { useEffect, useState } from "react";
+import { Fragment, useEffect, useState } from "react";
 import { api } from "@/api";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -26,7 +26,7 @@ import type {
 import { Page } from "@/components/Page";
 import { useSettings } from "@/hooks/useSettings";
 import { useStatus } from "@/state/status";
-import { UsageSummary } from "./shared";
+import { formatUsd, UsageSummary } from "./shared";
 
 export function SettingsScreen() {
   const settings = useSettings(useStatus());
@@ -514,8 +514,52 @@ export function SettingsPage({
             </Button>
           </div>
           <UsageSummary usage={usage.total} />
+          <CodexApiEstimate estimates={usage.codex_api_estimates} byModel={usage.by_model} />
         </section>
     </Page>
+  );
+}
+
+function CodexApiEstimate({
+  estimates = {},
+  byModel,
+}: {
+  estimates?: Usage["codex_api_estimates"];
+  byModel: Usage["by_model"];
+}) {
+  const models = Object.entries(estimates)
+    .map(([model, cost]) => ({ model, cost, tokens: byModel[`codex:${model}`]?.total_tokens ?? 0 }))
+    .sort((a, b) => b.tokens - a.tokens || a.model.localeCompare(b.model));
+  if (!models.length) return null;
+  const priced = models.filter((entry) => entry.cost !== null);
+  const subtotal = priced.reduce((sum, entry) => sum + (entry.cost ?? 0), 0);
+  const single = models.length === 1 ? models[0].model : null;
+
+  return (
+    <div className="grid gap-1 rounded-md border bg-muted/30 p-2">
+      <div className="flex items-baseline justify-between gap-2 text-xs font-semibold">
+        <span className="min-w-0">
+          Estimated Codex cost
+          <span className="block font-normal text-muted-foreground">
+            {single ? <><span className="wrap-anywhere">{single}</span> · </> : null}
+            OpenRouter base rates{priced.length > 0 && priced.length < models.length ? " · priced models only" : ""}
+          </span>
+        </span>
+        <span className={priced.length ? "shrink-0 tabular-nums" : "shrink-0 font-normal text-muted-foreground"}>
+          {priced.length ? formatUsd(subtotal) : "No rate"}
+        </span>
+      </div>
+      {single ? null : (
+        <div className="grid grid-cols-[minmax(0,1fr)_auto] gap-x-3 gap-y-0.5 text-xs text-muted-foreground">
+          {models.map(({ model, cost }) => (
+            <Fragment key={model}>
+              <span className="wrap-anywhere pl-3">{model}</span>
+              <span className="text-right tabular-nums">{cost === null ? "No rate" : formatUsd(cost)}</span>
+            </Fragment>
+          ))}
+        </div>
+      )}
+    </div>
   );
 }
 

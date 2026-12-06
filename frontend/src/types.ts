@@ -167,6 +167,7 @@ export type UsageBucket = {
 export type Usage = {
   total: UsageBucket;
   by_model: Record<string, UsageBucket>;
+  codex_api_estimates: Record<string, number | null>;
 };
 
 export type BulkStatus = "pending" | "translating" | "done" | "failed" | "aborted";

@@ -13,7 +13,7 @@ from unittest.mock import patch
 from urllib.error import HTTPError
 
 import app
-from novel_translator import settings
+from novel_translator import openrouter, settings
 from novel_translator.codex_backend import (
     CODEX_PREMATURE_RESPONSE_MESSAGE,
     CODEX_TIMEOUT_MESSAGE,
@@ -830,6 +830,49 @@ class TranslatorAppTests(unittest.TestCase):
         self.assertEqual(usage["by_model"]["custom/model"]["total_tokens"], 15)
         self.assertEqual(usage["by_model"]["custom/model"]["cost_usd"], 1.5)
         self.assertEqual(usage["total"]["cost_usd"], 1.5)
+
+    def test_usage_estimates_codex_cost_from_openrouter_catalog(self) -> None:
+        app.reset_usage()
+        self.addCleanup(app.reset_usage)
+        app.record_llm_usage("codex:new-model-2026-12-01", {"usage": {
+            "prompt_tokens": 1000,
+            "prompt_tokens_details": {"cached_tokens": 200},
+            "completion_tokens": 300,
+            "completion_tokens_details": {"reasoning_tokens": 80},
+        }})
+        app.record_llm_usage("codex:unlisted-model", {"usage": {"prompt_tokens": 50}})
+        app.record_llm_usage("openai/new-model", {"usage": {"prompt_tokens": 1000, "cost": 1.5}})
+        catalog = {"data": [{
+            "id": "openai/new-model",
+            "canonical_slug": "openai/new-model-2026-12-01",
+            "pricing": {"prompt": "0.000002", "input_cache_read": "0.0000002", "completion": "0.00001"},
+        }, {
+            "id": "openai/new-model:batch",
+            "canonical_slug": "openai/new-model-2026-12-01",
+            "pricing": {"prompt": "0.000001", "input_cache_read": "0.0000001", "completion": "0.000005"},
+        }]}
+        responses = []
+        handler = SimpleNamespace(json=responses.append)
+
+        with (
+            patch.object(openrouter, "_pricing_catalog", {}),
+            patch.object(openrouter, "_pricing_expires_at", 0),
+            patch.object(openrouter.urllib.request, "urlopen", return_value=BytesIO(json.dumps(catalog).encode())) as fetch,
+        ):
+            app.Handler.handle_usage(handler, "GET")
+            app.Handler.handle_usage(handler, "GET")
+            app.Handler.handle_usage(handler, "POST")
+            app.Handler.handle_usage(handler, "GET")
+
+        fetch.assert_called_once()
+        estimates = responses[0]["codex_api_estimates"]
+        self.assertAlmostEqual(estimates["new-model-2026-12-01"], 0.00464)
+        self.assertIsNone(estimates["unlisted-model"])
+        self.assertEqual(len(estimates), 2)
+        self.assertEqual(responses[0]["total"]["cost_usd"], 1.5)
+        self.assertEqual(responses[1], responses[0])
+        self.assertEqual(responses[2]["codex_api_estimates"], {})
+        self.assertEqual(responses[3], responses[2])
 
     def test_records_openrouter_cost_without_double_counting_upstream_cost(self) -> None:
         app.reset_usage()

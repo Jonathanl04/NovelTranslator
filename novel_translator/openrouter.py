@@ -1,5 +1,7 @@
 import json
+import math
 import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -16,6 +18,70 @@ OPENROUTER_TIMEOUT_MESSAGE = "OpenRouter request timed out."
 _json_object_unsupported: set[tuple[str, str]] = set()
 _json_schema_unsupported: set[tuple[str, str]] = set()
 _response_format_lock = threading.Lock()
+_pricing_lock = threading.Lock()
+_pricing_catalog: dict[str, dict[str, Any]] = {}
+_pricing_expires_at = 0.0
+
+
+def openrouter_pricing_catalog() -> dict[str, dict[str, Any]]:
+    global _pricing_catalog, _pricing_expires_at
+    with _pricing_lock:
+        if time.monotonic() < _pricing_expires_at:
+            return _pricing_catalog
+        try:
+            with urllib.request.urlopen("https://openrouter.ai/api/v1/models", timeout=5) as response:
+                payload = json.load(response)
+            models = payload.get("data") if isinstance(payload, dict) else None
+            if not isinstance(models, list):
+                raise ValueError("Missing model list.")
+        except (OSError, ValueError):
+            _pricing_catalog = {}
+            _pricing_expires_at = time.monotonic() + 60
+            return _pricing_catalog
+
+        _pricing_catalog = {}
+        for model in models:
+            if not isinstance(model, dict) or not isinstance(model.get("pricing"), dict):
+                continue
+            slug = model.get("id")
+            if not isinstance(slug, str) or not slug.startswith("openai/") or ":" in slug:
+                continue
+            _pricing_catalog[slug] = model["pricing"]
+            canonical_slug = model.get("canonical_slug")
+            if isinstance(canonical_slug, str) and canonical_slug.startswith("openai/"):
+                _pricing_catalog.setdefault(canonical_slug, model["pricing"])
+        _pricing_expires_at = time.monotonic() + 3600
+        return _pricing_catalog
+
+
+def codex_api_cost_estimates(by_model: dict[str, Any]) -> dict[str, float | None]:
+    codex_usage = {
+        model.removeprefix("codex:"): bucket
+        for model, bucket in by_model.items()
+        if model.startswith("codex:") and bucket["total_tokens"]
+    }
+    if not codex_usage:
+        return {}
+
+    catalog = openrouter_pricing_catalog()
+    estimates: dict[str, float | None] = {}
+    for model, bucket in codex_usage.items():
+        prices = catalog.get(f"openai/{model}", {})
+        amounts = (
+            ("prompt", bucket["prompt_cache_miss_tokens"]),
+            ("input_cache_read", bucket["prompt_cache_hit_tokens"]),
+            ("completion", bucket["completion_tokens"]),
+        )
+        try:
+            charges = [(float(prices[key]), tokens) for key, tokens in amounts if tokens]
+            estimates[model] = (
+                sum(rate * tokens for rate, tokens in charges)
+                if all(math.isfinite(rate) and rate >= 0 for rate, _ in charges)
+                else None
+            )
+        except (KeyError, TypeError, ValueError):
+            estimates[model] = None
+    return estimates
 
 
 def call_openrouter(
