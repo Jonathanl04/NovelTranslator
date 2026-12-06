@@ -550,7 +550,7 @@ const ContentsList = memo(function ContentsList({
             onClick={onPick}
             aria-current={chapter.filename === current ? "page" : undefined}
             className={cn(
-              "lazy-row flex items-center gap-3 rounded-lg px-2.5 py-2 text-sm hover:bg-accent",
+              "lazy-row [contain-intrinsic-size:auto_1.25rem] flex items-center gap-3 rounded-lg px-2.5 py-2 text-sm hover:bg-accent",
               chapter.filename === current && "bg-accent font-medium"
             )}
           >

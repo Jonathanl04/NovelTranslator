@@ -140,8 +140,12 @@
   scrollbar-color: var(--border) transparent;
 }
 
-/* Long lists skip layout and paint for rows outside the viewport. */
+/* Long lists skip layout and paint for rows outside the viewport. The
+   placeholder is the row's content height only (its padding and border are
+   added on top) and has to add up to exactly a real row: any difference
+   resizes the page as rows scroll into view, which drags the scrollbar thumb
+   away from the cursor. */
 @utility lazy-row {
   content-visibility: auto;
-  contain-intrinsic-size: auto 44px;
+  contain-intrinsic-size: auto 2.5rem;
 }
