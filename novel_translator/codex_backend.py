@@ -17,6 +17,7 @@ CODEX_TIMEOUT_SECONDS = 300
 CODEX_TIMEOUT_MESSAGE = "Codex request timed out."
 CODEX_PREMATURE_RESPONSE_MESSAGE = "Codex request failed: Response ended prematurely"
 CODEX_RESPONSES_URL = "https://chatgpt.com/backend-api/codex/responses"
+CODEX_INSTRUCTIONS = "Follow the developer instructions and return only the requested JSON."
 FIXED_CODEX_MODELS: tuple[dict[str, Any], ...] = ()
 
 
@@ -383,18 +384,22 @@ def direct_responses_payload(
 ) -> dict[str, Any]:
     if reasoning_effort not in {"none", "low", "medium", "high"}:
         raise AppError("Reasoning effort must be 'none', 'low', 'medium', or 'high'.")
-    instructions = "\n\n".join(
-        str(message.get("content", ""))
-        for message in messages
-        if message.get("role") == "system"
-    ) or "Return only the requested JSON."
+    # System prompts go in as developer messages, not `instructions`: the ChatGPT
+    # Codex backend only reuses its prompt cache across requests whose
+    # `instructions` match exactly, but it caches a leading developer message
+    # even when the messages after it change.
     input_items = []
     for index, message in enumerate(messages):
         role = str(message.get("role", "user"))
         content = str(message.get("content", ""))
         if role == "system":
-            continue
-        if role == "assistant":
+            input_items.append(
+                {
+                    "role": "developer",
+                    "content": [{"type": "input_text", "text": content}],
+                }
+            )
+        elif role == "assistant":
             input_items.append(
                 {
                     "type": "message",
@@ -421,7 +426,7 @@ def direct_responses_payload(
         "model": model,
         "store": False,
         "stream": True,
-        "instructions": instructions,
+        "instructions": CODEX_INSTRUCTIONS,
         "input": input_items,
         "text": {
             "verbosity": "low",

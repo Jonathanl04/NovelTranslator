@@ -268,7 +268,12 @@ class TranslatorAppTests(unittest.TestCase):
             "cache-key",
         )
 
-        self.assertEqual(payload["instructions"], "Translate accurately.")
+        self.assertEqual(
+            payload["input"][0],
+            {"role": "developer", "content": [{"type": "input_text", "text": "Translate accurately."}]},
+        )
+        self.assertEqual(payload["input"][1]["role"], "user")
+        self.assertNotIn("Translate accurately.", payload["instructions"])
         self.assertEqual(payload["reasoning"]["effort"], "none")
         self.assertFalse(payload["text"]["format"]["strict"])
         self.assertEqual(payload["text"]["format"]["schema"], schema)
@@ -354,9 +359,9 @@ class TranslatorAppTests(unittest.TestCase):
         translation = app.build_messages(
             "第1章 太玄界", "陆阳是单身灵根。", glossary
         )[0]["content"]
-        glossary_messages = app.build_glossary_messages("第1章", "正文", glossary)[0][
-            "content"
-        ]
+        glossary_messages = "\n".join(
+            message["content"] for message in app.build_glossary_messages("第1章", "正文", glossary)
+        )
 
         self.assertTrue(translation.startswith(app.SHARED_PROMPT_PREFIX))
         self.assertTrue(glossary_messages.startswith(app.SHARED_PROMPT_PREFIX))
@@ -1473,6 +1478,27 @@ class TranslatorAppTests(unittest.TestCase):
                     },
                 ],
             )
+
+    def test_glossary_prompt_keeps_whole_glossary_blocks_in_system_prompt(self) -> None:
+        def entries(count: int) -> list[dict[str, str]]:
+            return [
+                {"source_term": f"词{i}", "english_term": f"Term {i}", "category": "term", "gender_or_pronoun": ""}
+                for i in range(count)
+            ]
+
+        from novel_translator.translation_prompts import GLOSSARY_CACHE_BLOCK_SIZE as size
+        first_system, first_user = app.build_glossary_messages("第1章", "正文", entries(size + 3))
+        second_system, second_user = app.build_glossary_messages("第2章", "正文二", entries(size + 9))
+
+        self.assertEqual(first_system, second_system)
+        self.assertIn(f"Term {size - 1}", first_system["content"])
+        self.assertNotIn(f"Term {size}\n", first_system["content"])
+        self.assertIn(f"Term {size + 2}", first_user["content"])
+        self.assertIn(f"Term {size + 8}", second_user["content"])
+
+        small_system, small_user = app.build_glossary_messages("第1章", "正文", entries(3))
+        self.assertIn("Listed in the task message.", small_system["content"])
+        self.assertIn("Term 2", small_user["content"])
 
     def test_glossary_prompt_does_not_hardcode_category_options(self) -> None:
         messages = app.build_glossary_messages("第1章", "正文", [])
