@@ -84,6 +84,23 @@ Single-chapter translation in recent mode uses the previous 100 chapters plus ex
 
 After translating at least one chapter, use **Export EPUB** from the novel sidebar. The EPUB includes all available translated chapters, a linked table of contents, navigation metadata, and the downloaded cover when present.
 
+## OPDS Feed (KOReader)
+
+The app serves an OPDS catalog at `/opds` so e-readers can download the EPUB exports directly. Every reader-facing URL is under `/opds`, so a reverse proxy can expose just that path.
+
+- Each download link includes a version (`?v=<chapters>-<hash>`) that changes when chapters are added or re-translated, the title changes, or the cover changes. KOReader's catalog sync only notices new links, so this is what lets it pick up updates.
+- Books are listed most recently updated first, as KOReader's sync expects.
+- No author is included, so KOReader saves each book as `<Title>.epub`. Because the filename stays the same, overwriting the file keeps your reading position.
+
+To require a password, set environment variables before starting the app:
+
+```powershell
+$env:NOVEL_TRANSLATOR_OPDS_PASSWORD = "long-random-password"
+$env:NOVEL_TRANSLATOR_OPDS_USERNAME = "kindle"   # optional, defaults to "kindle"
+```
+
+Leaving the password unset disables authentication, which suits access from your home network only. In KOReader, add `http://<pc-ip>:8765/opds` (or your public `/opds` URL) as an OPDS catalog, turn on **Sync catalog**, set a sync folder, and use **Force sync** to replace books with their latest version.
+
 ## Downloaders
 
 The app supports downloads from UU看書, 69书吧, Bookto, TWKAN, and Qidian. Bookto

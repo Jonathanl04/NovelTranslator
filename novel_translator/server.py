@@ -50,6 +50,17 @@ from .openrouter import codex_api_cost_estimates, openrouter_model_providers
 from .errors import AppError
 from .epub import build_translated_epub
 from .glossary import load_glossary, save_glossary
+from .opds import (
+    AUTH_REALM,
+    BOOK_PREFIX,
+    COVER_PREFIX,
+    FEED_CONTENT_TYPE,
+    FEED_PATH,
+    build_opds_feed,
+    novel_from_book_path,
+    novel_from_cover_path,
+    opds_authorized,
+)
 from .remote_browser import remote_browser
 from .translation import populate_glossary_for_chapter, translate_chapter
 from .usage import current_usage, reset_usage
@@ -130,6 +141,17 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, format: str, *args: Any) -> None:
         return
 
+    def parse_request(self) -> bool:
+        if not super().parse_request():
+            return False
+        # The base class only closes on an exact "Connection: close"; clients
+        # such as LuaSocket (KOReader) send "close, TE" and then wait for the
+        # server to hang up, so honour the token anywhere in the list.
+        tokens = {token.strip().lower() for token in self.headers.get("Connection", "").split(",")}
+        if "close" in tokens:
+            self.close_connection = True
+        return True
+
     def route(self, method: str) -> None:
         self._body_read = False
         try:
@@ -143,6 +165,9 @@ class Handler(BaseHTTPRequestHandler):
     def dispatch(self, method: str) -> None:
         parsed = urllib.parse.urlparse(self.path)
         try:
+            if parsed.path == FEED_PATH or parsed.path.startswith(FEED_PATH + "/"):
+                self.handle_opds(method, parsed.path)
+                return
             if method == "GET" and not parsed.path.startswith("/api/"):
                 self.serve_frontend(parsed.path)
                 return
@@ -295,6 +320,33 @@ class Handler(BaseHTTPRequestHandler):
             return
         except Exception as exc:
             self.json({"error": f"Unexpected error: {exc}"}, 500)
+
+    def handle_opds(self, method: str, path: str) -> None:
+        if method != "GET":
+            raise AppError("Method not allowed.", 405)
+        if not opds_authorized(self.headers.get("Authorization")):
+            raw = b"Authentication required."
+            self.send_response(401)
+            self.send_header("WWW-Authenticate", f'Basic realm="{AUTH_REALM}", charset="UTF-8"')
+            self.send_header("Content-Type", "text/plain; charset=utf-8")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+            return
+        if path in {FEED_PATH, FEED_PATH + "/"}:
+            self.send_body(build_opds_feed(), FEED_CONTENT_TYPE)
+            return
+        if path.startswith(BOOK_PREFIX):
+            raw, filename = build_translated_epub(novel_from_book_path(path))
+            self.download(raw, filename, "application/epub+zip")
+            return
+        if path.startswith(COVER_PREFIX):
+            cover = cover_path(novel_from_cover_path(path))
+            if cover is None:
+                raise AppError("Cover not found.", 404)
+            self.static_file(cover, IMMUTABLE_CACHE)
+            return
+        raise AppError("Not found.", 404)
 
     def handle_config(self, method: str) -> None:
         if method == "GET":

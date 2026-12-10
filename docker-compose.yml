@@ -7,6 +7,8 @@ services:
       NOVEL_TRANSLATOR_CONFIG_PATH: /data/translator_config.json
       # Keep the Codex sign-in on the data volume so rebuilds do not sign out.
       CODEX_HOME: /data/codex
+      # Set to require a password for the /opds feed (KOReader).
+      # NOVEL_TRANSLATOR_OPDS_PASSWORD: change-me
     ports:
       - "8765:8765"
     volumes:
