@@ -7,6 +7,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from scraper.download_69shuba import (
+    download_range,
     extract_book_name,
     extract_chapter_links,
     extract_chapter_text,
@@ -99,6 +100,31 @@ class ShubaDownloaderTests(unittest.TestCase):
         self.assertEqual(
             extract_cover_url(page_text, "https://www.69shuba.com/book/77582.htm"),
             "https://cdn.cdnshu.com/files/article/image/77/77582/77582s.jpg",
+        )
+
+    def test_download_range_reads_cover_from_info_page_when_given_chapter_list_url(self) -> None:
+        pages = {
+            "https://www.69shuba.com/book/46957.htm": (
+                '<h1>谁让他修仙的！</h1>'
+                '<img alt="谁让他修仙的！" title="谁让他修仙的！" '
+                'src="https://cdn.cdnshu.com/files/article/image/46/46957/46957s.jpg" />'
+            ),
+            "https://www.69shuba.com/book/46957/": (
+                '<h1>谁让他修仙的！最新章节</h1>'
+                '<ul><li><a href="https://www.69shuba.com/txt/46957/1">第1章 开始</a></li></ul>'
+            ),
+            "https://www.69shuba.com/txt/46957/1": "<h1>第1章 开始</h1><div class=\"txtnav\">正文</div>",
+        }
+        with TemporaryDirectory() as directory:
+            with (
+                patch("scraper.download_69shuba.fetch_text", side_effect=lambda url: pages[url]),
+                patch("scraper.download_69shuba.download_cover") as download_cover,
+            ):
+                download_range("https://www.69shuba.com/book/46957/", 1, 1, output_root=Path(directory))
+
+        self.assertEqual(
+            download_cover.call_args.args[0],
+            "https://cdn.cdnshu.com/files/article/image/46/46957/46957s.jpg",
         )
 
     def test_remove_existing_chapter_files_keeps_other_files(self) -> None:

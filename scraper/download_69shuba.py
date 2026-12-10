@@ -219,6 +219,10 @@ def infer_book_id(url: str) -> str:
     return match.group(1)
 
 
+def book_page_url(book_id: str) -> str:
+    return f"https://www.69shuba.com/book/{book_id}.htm"
+
+
 def chapter_index_url(book_id: str) -> str:
     return f"https://www.69shuba.com/book/{book_id}/"
 
@@ -360,10 +364,12 @@ def download_range(
     if progress:
         progress({"stage": "fetching", "current": 0, "total": 0, "message": "Fetching book pages..."})
     book_id = infer_book_id(url)
-    book_page_text = fetch_text(url)
+    # The chapter list page (/book/<id>/) has no cover, so always read the info page.
+    info_url = book_page_url(book_id)
+    book_page_text = fetch_text(info_url)
     index_text = fetch_text(chapter_index_url(book_id))
     book_name = novel or safe_name(extract_book_name(book_page_text))
-    cover_url = extract_cover_url(book_page_text, url)
+    cover_url = extract_cover_url(book_page_text, info_url)
     chapters = extract_chapter_links(index_text, book_id)
 
     selected = [item for item in chapters if start <= item[0] <= end]
@@ -384,7 +390,7 @@ def download_range(
             }
         )
     if not (novel and has_cover(book_output_dir)):
-        download_cover(cover_url, book_output_dir, url)
+        download_cover(cover_url, book_output_dir, info_url)
 
     files: list[str] = []
     for index, (source_number, fallback_title, chapter_url) in enumerate(selected, start=1):
