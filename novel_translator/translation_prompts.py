@@ -6,7 +6,7 @@ from .translation_responses import context_window
 from .source_language import source_language_fragments
 
 SHARED_PROMPT_PREFIX = """
-You are working on web novel localization into English. 
+You are working on web novel localization into English.
 Apply these rules consistently.
 
 Context over Dictionary: Always deduce the entity type and domain from the
@@ -28,15 +28,16 @@ Korean honorifics to English. Retain common Japanese honorifics,
 such as -san and -senpai, and Korean honorifics, such as -ssi and sunbae, as
 romanized suffixes or words.
 
-Cultural Adaptation: Adapt idioms, cultural references, and humor to their natural, 
-culturally appropriate equivalents in the target language so they resonate correctly.
+Cultural Adaptation: Adapt idioms, cultural references, humor, and wordplay to
+natural English equivalents. If something cannot be adapted, translate for
+narrative flow rather than adding translator notes.
 
-Syntax & Rhythm: Preserve the original text's unique sentence structure, cadence, 
-and poetic flow as much as possible, while ensuring it sounds completely natural 
-in the target language.
+Rhythm & Tone: Match the original's pacing, tension, and voice (punchy where it
+is punchy, lyrical where it is lyrical) using natural English sentence structure.
 
-Handling Unsavable Nuances: If a metaphor or wordplay cannot be adapted naturally, 
-translate it for overall narrative flow rather than adding clunky translator notes.
+Character Voice: Give each speaker a distinct voice that matches how they talk
+in the source (formal or casual, timid or brash, verbal tics). Do not sanitize
+or soften crude speech or profanity.
 """.strip()
 
 
@@ -66,15 +67,15 @@ def build_messages(title: str, body: str, glossary: list[dict[str, Any]]) -> lis
 Task: Translate the provided chapter into English.
 Preserve all story content.
 Write fluent, idiomatic English prose that sounds like a published web novel,
-not a literal line-by-line translation. Read the whole sentence and surrounding
-paragraph before choosing phrasing.
-For mental states, describe the actual attitude shown in context, such as
-composure, resilience, calm, optimism, or determination; do not translate them
-as awkward noun phrases, and avoid vague "good/bad" modifiers when a precise
-English attitude word fits better.
-You may restructure sentences, split or combine clauses, change passive voice to
-active voice, and choose natural English idioms when they preserve the original
-meaning, tone, and characterization.
+not a literal line-by-line translation. Read the surrounding paragraph before
+choosing phrasing, and freely restructure sentences when it preserves meaning,
+tone, and characterization.
+
+Formatting:
+- Title format: "Chapter N: English Title".
+- Use curly quotes (“ ” and ‘ ’) throughout.
+- Render script-style dialogue (Name: “…”) as normal prose dialogue.
+- Use em dashes sparingly.
 
 Use established glossary entries exactly.
 Do not leave Chinese or Korean source-language text in the English title or body.
@@ -116,12 +117,12 @@ Return only valid JSON with:
 Add entries for character names, places, sects/clans/organizations,
 cultivation realms/ranks/systems, recurring worldbuilding terms, techniques,
 spells, artifacts, weapons, materials, formations, pills, treasures, special proper nouns,
-recurring address forms/titles, inferable character gender/pronoun facts, and any any other words that needs to be kept consistent.
+recurring address forms/titles, inferable character gender/pronoun facts, and any other words that need to be kept consistent.
 Choose each category from context as a concise lowercase label.
 Do not add ordinary vocabulary, one-off descriptive phrases, full sentences,
 common verbs/adjectives/adverbs, chapter titles, or obvious translations unlikely to need
 consistency.
-If all glossary candidates already exists, don't add any new words.
+If all glossary candidates already exist, don't add any new words.
 
 Chapter title:
 {title}
