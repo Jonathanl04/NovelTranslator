@@ -14,6 +14,7 @@ from .config import (
     translation_concurrency_for_config,
 )
 from .activity_log import log_activity
+from .codex_backend import wait_out_codex_usage_limit
 from .errors import AppError
 from .glossary import glossary_path, load_glossary, merge_glossary_entries
 from .glossary_strategy import (
@@ -30,8 +31,9 @@ from .translation import translate_chapter
 ALLOWED_BULK_STATUSES = {"pending", "translating", "done", "failed", "aborted"}
 ALLOWED_BULK_MODES = {"full", "only", "name"}
 # What a translating chapter is doing: its glossary step, waiting with its
-# glossary ready for a translation slot, or sending its translation request.
-ALLOWED_BULK_PHASES = {"glossary", "waiting", "translating"}
+# glossary ready for a translation slot, sending its translation request, or
+# holding a request until a used-up Codex usage window resets.
+ALLOWED_BULK_PHASES = {"glossary", "waiting", "translating", "limit"}
 NOVEL_NAME_TRANSLATION_FILENAME = "__novel_name__"
 BULK_TRANSLATION_ABORTED_MESSAGE = "Bulk translation aborted."
 
@@ -46,6 +48,12 @@ def bulk_state_path(novel: str):
 
 def empty_bulk_state(novel: str) -> dict[str, Any]:
     return {"novel": novel, "running": False, "aborted": False, "items": []}
+
+
+def limit_resume_at(value: Any) -> int | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
+        return None
+    return int(value)
 
 
 def public_bulk_state(state: dict[str, Any]) -> dict[str, Any]:
@@ -101,6 +109,9 @@ def load_bulk_state(novel: str) -> dict[str, Any]:
         "aborted": aborted,
         "items": [normalize_bulk_item(item) for item in items if isinstance(item, dict)],
     }
+    resume_at = limit_resume_at(raw.get("limit_resume_at"))
+    if resume_at is not None:
+        state["limit_resume_at"] = resume_at
     rolling_glossary = normalize_rolling_glossary_state(raw.get("rolling_glossary"))
     if rolling_glossary is not None:
         state["rolling_glossary"] = rolling_glossary
@@ -118,6 +129,11 @@ def save_bulk_state(novel: str, state: dict[str, Any]) -> dict[str, Any]:
             if isinstance(item, dict)
         ],
     }
+    resume_at = limit_resume_at(state.get("limit_resume_at"))
+    if resume_at is not None and any(
+        item.get("phase") == "limit" for item in normalized["items"]
+    ):
+        normalized["limit_resume_at"] = resume_at
     rolling_glossary = normalize_rolling_glossary_state(state.get("rolling_glossary"))
     if rolling_glossary is not None:
         normalized["rolling_glossary"] = rolling_glossary
@@ -246,6 +262,7 @@ def is_bulk_translation_aborted(novel: str) -> bool:
 
 
 def _prepare_state_for_resume(state: dict[str, Any]) -> dict[str, Any]:
+    state = {key: value for key, value in state.items() if key != "limit_resume_at"}
     return {
         **state,
         "running": True,
@@ -432,7 +449,33 @@ def _process_bulk_translation_queue(novel: str, abort_event: Event) -> None:
             holds_slot = True
             set_item_phase(item["filename"], "translating", "Translating...")
 
-        try:
+        def wait_for_limit(resume_at: float) -> None:
+            nonlocal phase_before_limit
+            with _bulk_lock:
+                if not still_owner():
+                    return
+                state = load_bulk_state(novel)
+                for state_item in state["items"]:
+                    if state_item["filename"] != item["filename"]:
+                        continue
+                    if state_item["status"] != "translating":
+                        return
+                    if state_item.get("phase") != "limit":
+                        phase_before_limit = (
+                            state_item.get("phase", "translating"),
+                            state_item.get("message", ""),
+                        )
+                    state_item["phase"] = "limit"
+                    state_item["message"] = "Waiting for the Codex usage limit to reset..."
+                    break
+                state["limit_resume_at"] = int(resume_at)
+                save_bulk_state(novel, state)
+
+        def resume_after_limit() -> None:
+            if phase_before_limit is not None:
+                set_item_phase(item["filename"], *phase_before_limit)
+
+        def translate_item() -> None:
             if item["mode"] == "name":
                 take_slot()
                 ensure_translated_novel_name(novel, should_abort=abort_event.is_set)
@@ -457,6 +500,18 @@ def _process_bulk_translation_queue(novel: str, abort_event: Event) -> None:
                 on_glossary_ready=glossary_ready_then_wait_for_slot,
                 **prompt_kwargs,
             )
+
+        phase_before_limit: tuple[str, str] | None = None
+        try:
+            if load_config().get("codex_wait_for_limit_reset", True):
+                # A used-up Codex window holds this chapter's request and
+                # retries it unchanged once the window resets.
+                with wait_out_codex_usage_limit(
+                    abort_event.is_set, wait_for_limit, resume_after_limit
+                ):
+                    translate_item()
+            else:
+                translate_item()
         finally:
             if holds_slot:
                 release_translation_slot()
@@ -570,8 +625,11 @@ def _process_bulk_translation_queue(novel: str, abort_event: Event) -> None:
             future.add_done_callback(lambda _future, ready=ready: ready.set())
             in_flight[future] = current
 
-            # Hold the next glossary step until this chapter's glossary is settled.
-            ready.wait()
+            # Hold the next glossary step until this chapter's glossary is
+            # settled. That can take hours while a usage limit holds it, so
+            # chapters finishing meanwhile are still marked done.
+            while not ready.wait(0.5):
+                reap_finished()
             if future.done() and future.exception() is not None:
                 continue
             with _bulk_lock:

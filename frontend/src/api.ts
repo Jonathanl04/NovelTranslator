@@ -71,6 +71,7 @@ export const api = {
     translation_reasoning_effort: Config["translation_reasoning_effort"];
     glossary_reasoning_effort: Config["glossary_reasoning_effort"];
     codex_fast_mode: boolean;
+    codex_wait_for_limit_reset: boolean;
     codex_translation_model: string;
     codex_glossary_model: string;
     translation_model: string;

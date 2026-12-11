@@ -1,7 +1,7 @@
-import { memo, useCallback, useContext, useDeferredValue, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useContext, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useNavigate } from "react-router-dom";
-import { Ban, Check, CircleAlert, Clock, ListChecks, Loader2, Search, Trash2, WandSparkles } from "lucide-react";
+import { Ban, Check, CircleAlert, Clock, Hourglass, ListChecks, Loader2, Search, Trash2, WandSparkles } from "lucide-react";
 import { EmptyState, PageSpinner } from "@/components/Page";
 import { Button } from "@/components/ui/button";
 import { chapterNumber, formatInteger, getReadingProgress, readPath } from "@/appUtils";
@@ -79,6 +79,7 @@ export function ChaptersTab() {
 
   const chapterItems = bulk.items.filter((item) => item.mode !== "name");
   const finished = counts.done + counts.failed;
+  const limitPaused = queueActive && counts.limited > 0 && bulk.limitResumeAt !== null;
   const selectedCount = selection.size;
   const canTranslate = !busy && selectedCount > 0;
 
@@ -133,17 +134,24 @@ export function ChaptersTab() {
     <div className="grid gap-3">
       {toolbarSlot ? createPortal(toolbar, toolbarSlot) : toolbar}
       {chapterItems.length > 0 && (queueActive || counts.failed > 0) && (
-        <div className="grid gap-2 rounded-lg border bg-card px-3.5 py-3 text-sm">
+        <div className={cn("grid gap-2 rounded-lg border bg-card px-3.5 py-3 text-sm", limitPaused && "border-warning/40 bg-warning/5")}>
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-            {queueActive ? <Loader2 className="size-4 animate-spin text-muted-foreground" /> : <CircleAlert className="size-4 text-destructive" />}
+            {limitPaused ? (
+              <Hourglass className="size-4 text-warning" />
+            ) : queueActive ? (
+              <Loader2 className="size-4 animate-spin text-muted-foreground" />
+            ) : (
+              <CircleAlert className="size-4 text-destructive" />
+            )}
             <span className="font-medium">
-              {queueActive ? "Translating" : "Stopped"} {formatInteger(finished)} of {formatInteger(chapterItems.length)}
+              {limitPaused ? "Paused" : queueActive ? "Translating" : "Stopped"} {formatInteger(finished)} of {formatInteger(chapterItems.length)}
             </span>
             <span className="text-muted-foreground">
               {[
                 counts.sending ? `${counts.sending} translating` : "",
                 counts.glossaryStep ? `${counts.glossaryStep} in glossary step` : "",
                 counts.waiting ? `${counts.waiting} waiting` : "",
+                counts.limited ? `${counts.limited} held` : "",
                 counts.pending ? `${counts.pending} queued` : "",
                 counts.failed ? `${counts.failed} failed` : "",
                 counts.aborted ? `${counts.aborted} aborted` : "",
@@ -161,9 +169,10 @@ export function ChaptersTab() {
               </Button>
             )}
           </div>
+          {limitPaused && bulk.limitResumeAt !== null && <LimitResumeNotice resumeAt={bulk.limitResumeAt} />}
           <div className="h-1 overflow-hidden rounded-full bg-muted">
             <div
-              className="h-full rounded-full bg-success transition-[width] duration-500"
+              className={cn("h-full rounded-full transition-[width] duration-500", limitPaused ? "bg-warning" : "bg-success")}
               style={{ width: `${(finished / Math.max(1, chapterItems.length)) * 100}%` }}
             />
           </div>
@@ -189,6 +198,29 @@ export function ChaptersTab() {
         )}
       </div>
     </div>
+  );
+}
+
+/** When a queue paused by a used-up Codex usage window picks up again, counting down. */
+function LimitResumeNotice({ resumeAt }: { resumeAt: number }) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const interval = window.setInterval(() => setNow(Date.now()), 15_000);
+    return () => window.clearInterval(interval);
+  }, []);
+  const resume = new Date(resumeAt * 1000);
+  const remainingMinutes = Math.max(0, Math.ceil((resume.getTime() - now) / 60_000));
+  const hours = Math.floor(remainingMinutes / 60);
+  const minutes = remainingMinutes % 60;
+  const countdown = remainingMinutes === 0 ? "any moment now" : hours ? `in ${hours}h ${minutes}m` : `in ${minutes}m`;
+  const time = resume.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  // A weekly window can be days away; a 5-hour one is always within the day.
+  const when = hours >= 20 ? `${resume.toLocaleDateString([], { weekday: "short" })} ${time}` : time;
+  return (
+    <p className="text-xs text-muted-foreground">
+      Codex usage limit reached. Resumes automatically at <span className="font-medium text-foreground">{when}</span>{" "}
+      <span className="tabular-nums">({countdown})</span>. Abort to stop waiting.
+    </p>
   );
 }
 
@@ -263,6 +295,13 @@ function BulkBadge({ status, phase, translated }: { status?: BulkItem["status"];
     return (
       <span className={cn(base, "text-muted-foreground")} title="Glossary ready, waiting for a translation slot">
         <Clock className="size-3" />Waiting
+      </span>
+    );
+  }
+  if (status === "translating" && phase === "limit") {
+    return (
+      <span className={cn(base, "text-warning")} title="Waiting for the Codex usage limit to reset">
+        <Hourglass className="size-3" />Limit
       </span>
     );
   }

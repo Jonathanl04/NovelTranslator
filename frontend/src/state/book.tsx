@@ -34,6 +34,8 @@ export type BulkCounts = {
   translating: number;
   glossaryStep: number;
   waiting: number;
+  /** Holding a request until a used-up Codex usage window resets. */
+  limited: number;
   sending: number;
 };
 
@@ -183,12 +185,13 @@ export function BookProvider({ novel, children }: { novel: string; children: Rea
 
   const busy = bulk.manualBusy || bulk.running;
   const counts = useMemo<BulkCounts>(() => {
-    const next = { done: 0, failed: 0, aborted: 0, pending: 0, translating: 0, glossaryStep: 0, waiting: 0, sending: 0 };
+    const next = { done: 0, failed: 0, aborted: 0, pending: 0, translating: 0, glossaryStep: 0, waiting: 0, limited: 0, sending: 0 };
     for (const item of bulk.items) {
       next[item.status] += 1;
       if (item.status !== "translating") continue;
       if (item.phase === "glossary") next.glossaryStep += 1;
       else if (item.phase === "waiting") next.waiting += 1;
+      else if (item.phase === "limit") next.limited += 1;
       else next.sending += 1;
     }
     return next;

@@ -4,11 +4,15 @@ import json
 import os
 import threading
 import time
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable, Iterator
 
 import requests
 
+from .activity_log import log_activity
 from .errors import AppError
 from .failure_log import log_request_error
 from .usage import record_llm_usage
@@ -17,9 +21,117 @@ from .usage import record_llm_usage
 CODEX_TIMEOUT_SECONDS = 300
 CODEX_TIMEOUT_MESSAGE = "Codex request timed out."
 CODEX_PREMATURE_RESPONSE_MESSAGE = "Codex request failed: Response ended prematurely"
+CODEX_INCOMPLETE_STREAM_MESSAGE = "Codex response stream ended before completion."
 CODEX_RESPONSES_URL = "https://chatgpt.com/backend-api/codex/responses"
 CODEX_INSTRUCTIONS = "Follow the developer instructions and return only the requested JSON."
 FIXED_CODEX_MODELS: tuple[dict[str, Any], ...] = ()
+# A request sent the moment a window resets can still be refused, so a wait
+# for a known reset runs a little past it.
+CODEX_LIMIT_RESET_GRACE_SECONDS = 15
+# When neither the refusal nor the usage snapshot says when the limit resets,
+# a wait probes again this often.
+CODEX_LIMIT_RECHECK_SECONDS = 300
+CODEX_LIMIT_WAIT_ABORTED_MESSAGE = "Bulk translation aborted."
+
+
+class CodexUsageLimitError(AppError):
+    """ChatGPT refused a request because a Codex usage window is used up."""
+
+    def __init__(self, resets_at: float | None = None) -> None:
+        super().__init__(usage_limit_message(resets_at), 429)
+        self.resets_at = resets_at
+
+
+def usage_limit_message(resets_at: float | None, now: float | None = None) -> str:
+    if resets_at is None:
+        return "Codex usage limit reached."
+    now = time.time() if now is None else now
+    remaining = max(0, int(resets_at - now))
+    hours, minutes = divmod((remaining + 59) // 60, 60)
+    wait = f"{hours}h {minutes}m" if hours else f"{minutes}m"
+    when = time.strftime(
+        "%a %H:%M" if remaining >= 20 * 3600 else "%H:%M", time.localtime(resets_at)
+    )
+    return f"Codex usage limit reached. It resets at {when} (in {wait})."
+
+
+def usage_limit_error(response: Any) -> CodexUsageLimitError | None:
+    """The usage-limit refusal in a failed response, with its reset time when given."""
+    try:
+        body = response.json()
+    except Exception:
+        return None
+    error = body.get("error") if isinstance(body, dict) else None
+    return usage_limit_from_error(error, getattr(response, "headers", None) or {})
+
+
+def usage_limit_from_error(error: Any, headers: Any = None) -> CodexUsageLimitError | None:
+    """A usage-limit error object, from a refused request or a failed stream event."""
+    if not isinstance(error, dict) or "usage_limit_reached" not in {
+        error.get("type"),
+        error.get("code"),
+    }:
+        return None
+    now = time.time()
+    resets_at = number(error.get("resets_at"))
+    if resets_at is None:
+        resets_in = number(error.get("resets_in_seconds"))
+        resets_at = now + resets_in if resets_in is not None else None
+    if resets_at is None:
+        resets_at = exhausted_window_reset_from_headers(headers or {}, now)
+    return CodexUsageLimitError(resets_at)
+
+
+def exhausted_window_reset_from_headers(headers: Any, now: float) -> float | None:
+    resets = []
+    for window in ("primary", "secondary"):
+        used = number(headers.get(f"x-codex-{window}-used-percent"))
+        if used is None or used < 100:
+            continue
+        reset_at = number(headers.get(f"x-codex-{window}-reset-at"))
+        after = number(headers.get(f"x-codex-{window}-reset-after-seconds"))
+        if reset_at is not None:
+            resets.append(reset_at)
+        elif after is not None:
+            resets.append(now + after)
+    return max(resets) if resets else None
+
+
+def number(value: Any) -> float | None:
+    if isinstance(value, bool):
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+@dataclass(frozen=True)
+class CodexLimitWaiter:
+    """How a caller waits out a used-up usage window instead of failing."""
+
+    should_abort: Callable[[], bool]
+    # Called once a request has to wait, with the time it will be retried.
+    on_wait: Callable[[float], None]
+    # Called once the wait is over and the request is about to be retried.
+    on_resume: Callable[[], None]
+
+
+_limit_waiter: ContextVar[CodexLimitWaiter | None] = ContextVar("codex_limit_waiter", default=None)
+
+
+@contextmanager
+def wait_out_codex_usage_limit(
+    should_abort: Callable[[], bool],
+    on_wait: Callable[[float], None],
+    on_resume: Callable[[], None],
+) -> Iterator[None]:
+    """Codex requests made inside this block wait for a usage reset and retry."""
+    token = _limit_waiter.set(CodexLimitWaiter(should_abort, on_wait, on_resume))
+    try:
+        yield
+    finally:
+        _limit_waiter.reset(token)
 
 
 class CodexResponsesAdapter:
@@ -70,6 +182,10 @@ class CodexResponsesAdapter:
         except requests.RequestException as exc:
             raise AppError(f"Codex request failed: {exc}", 502) from exc
 
+        if response.status_code == 429:
+            limit_error = usage_limit_error(response)
+            if limit_error is not None:
+                raise limit_error
         if response.status_code >= 400:
             detail = response.text[:2000]
             raise AppError(
@@ -101,6 +217,13 @@ class CodexService:
         self._models_cache: dict[str, Any] | None = None
         self._usage_cache: dict[str, Any] | None = None
         self._responses = CodexResponsesAdapter()
+        # When requests waiting out a usage limit may try again; None while
+        # no limit has been hit since the last successful request.
+        self._limited_until: float | None = None
+        # When that limit was hit. Only a request sent after it proves the
+        # limit has lifted: concurrent requests sent before it can still
+        # finish successfully.
+        self._limited_since: float | None = None
 
     def _client(self) -> Any:
         with self._start_lock:
@@ -319,6 +442,60 @@ class CodexService:
                 raise
             raise AppError(f"Codex usage refresh failed: {error}", 502) from exc
 
+    def _exhausted_window_reset(self) -> float | None:
+        """When the used-up usage window resets, from a fresh usage snapshot."""
+        try:
+            usage = self.usage(refresh=True)
+        except Exception:
+            return None
+        resets = [
+            float(window["resets_at"])
+            for window in (usage.get("primary"), usage.get("secondary"))
+            if window
+            and window.get("resets_at")
+            and (window.get("used_percent") or 0) >= 100
+        ]
+        return max(resets) if resets else None
+
+    def _mark_limited(self, resets_at: float | None) -> None:
+        now = time.time()
+        until = (
+            resets_at + CODEX_LIMIT_RESET_GRACE_SECONDS
+            if resets_at is not None and resets_at > now
+            else now + CODEX_LIMIT_RECHECK_SECONDS
+        )
+        with self._state_lock:
+            self._limited_until = until
+            self._limited_since = now
+
+    def limited_until(self) -> float | None:
+        with self._state_lock:
+            until = self._limited_until
+        return until if until is not None and until > time.time() else None
+
+    def _wait_for_limit_reset(self, waiter: CodexLimitWaiter) -> None:
+        """Hold a request until the usage limit it would hit should have reset.
+
+        A request elsewhere that succeeds ends every wait early, so buying more
+        credits, or a window resetting sooner than reported, resumes the queue.
+        """
+        waiting_until: float | None = None
+        while True:
+            until = self.limited_until()
+            if until is None:
+                break
+            if waiter.should_abort():
+                raise AppError(CODEX_LIMIT_WAIT_ABORTED_MESSAGE, 409)
+            if until != waiting_until:
+                if waiting_until is None:
+                    log_activity("codex_limit_wait", resume_at=int(until))
+                waiting_until = until
+                waiter.on_wait(until)
+            time.sleep(max(0.0, min(1.0, until - time.time())))
+        if waiting_until is not None:
+            log_activity("codex_limit_resume")
+            waiter.on_resume()
+
     def _read_rate_limits(self) -> Any:
         # openai-codex 0.1.0b3 generates this official app-server response type,
         # but its high-level Codex wrapper does not expose the RPC yet.
@@ -352,24 +529,43 @@ class CodexService:
                 409,
             )
 
-        try:
-            response = self._responses.call(
-                self._client(),
-                model,
-                messages,
-                output_schema,
-                cache_key,
-                reasoning_effort,
-                fast_mode,
-            )
-        except AppError as exc:
-            log_request_error("codex_request_error", str(exc), f"codex:{model}")
-            raise
-        except Exception as exc:
-            error = AppError(f"Codex request failed: {exc}", 502)
-            log_request_error("codex_request_error", str(error), f"codex:{model}")
-            raise error from exc
+        waiter = _limit_waiter.get()
+        while True:
+            if waiter is not None:
+                self._wait_for_limit_reset(waiter)
+            sent_at = time.time()
+            try:
+                response = self._responses.call(
+                    self._client(),
+                    model,
+                    messages,
+                    output_schema,
+                    cache_key,
+                    reasoning_effort,
+                    fast_mode,
+                )
+            except CodexUsageLimitError as exc:
+                error = exc if exc.resets_at is not None else CodexUsageLimitError(
+                    self._exhausted_window_reset()
+                )
+                self._mark_limited(error.resets_at)
+                log_request_error("codex_usage_limit", str(error), f"codex:{model}")
+                if waiter is None:
+                    raise error from exc
+                continue
+            except AppError as exc:
+                log_request_error("codex_request_error", str(exc), f"codex:{model}")
+                raise
+            except Exception as exc:
+                error = AppError(f"Codex request failed: {exc}", 502)
+                log_request_error("codex_request_error", str(error), f"codex:{model}")
+                raise error from exc
+            break
 
+        with self._state_lock:
+            if self._limited_since is None or sent_at >= self._limited_since:
+                self._limited_until = None
+                self._limited_since = None
         record_llm_usage(f"codex:{model}", response)
         try:
             self.usage(refresh=True)
@@ -474,9 +670,14 @@ def parse_codex_sse(response: Any) -> dict[str, Any]:
             completed = True
             usage = (event.get("response") or {}).get("usage") or {}
         elif event_type in {"error", "response.failed", "response.incomplete"}:
+            # A stream already under way can be cut off by a used-up usage
+            # window; that waits for the reset like a refused request.
+            limit_error = usage_limit_from_error(codex_event_error_object(event))
+            if limit_error is not None:
+                raise limit_error
             raise AppError(f"Codex request failed: {codex_event_error(event)}", 502)
     if not completed:
-        raise AppError("Codex response stream ended before completion.", 502)
+        raise AppError(CODEX_INCOMPLETE_STREAM_MESSAGE, 502)
     content = "".join(output)
     if not content:
         raise AppError("Codex returned no final response.", 502)
@@ -493,8 +694,12 @@ def parse_codex_sse(response: Any) -> dict[str, Any]:
     }
 
 
+def codex_event_error_object(event: dict[str, Any]) -> Any:
+    return event.get("error") or (event.get("response") or {}).get("error") or event
+
+
 def codex_event_error(event: dict[str, Any]) -> str:
-    error = event.get("error") or (event.get("response") or {}).get("error") or event
+    error = codex_event_error_object(event)
     if isinstance(error, dict):
         return str(error.get("message") or error.get("code") or error)
     return str(error)

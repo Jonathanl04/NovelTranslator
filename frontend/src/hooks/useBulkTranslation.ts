@@ -37,6 +37,7 @@ export function useBulkTranslation({
   const [selection, setSelection] = useState<Set<string>>(new Set());
   const [running, setRunning] = useState(false);
   const [aborted, setAborted] = useState(false);
+  const [limitResumeAt, setLimitResumeAt] = useState<number | null>(null);
   const [manualBusy, setManualBusy] = useState(false);
   const previous = useRef<BulkTranslationState | null>(null);
   const previousJson = useRef("");
@@ -55,6 +56,7 @@ export function useBulkTranslation({
     setItems(state.items);
     setRunning(state.running);
     setAborted(state.aborted);
+    setLimitResumeAt(state.limit_resume_at ?? null);
     setSelection(selectionFor(state.items));
   }, []);
 
@@ -69,6 +71,7 @@ export function useBulkTranslation({
       setItems([]);
       setRunning(false);
       setAborted(false);
+      setLimitResumeAt(null);
       setSelection(new Set());
       return;
     }
@@ -174,11 +177,12 @@ export function useBulkTranslation({
     setItems([]);
     setRunning(false);
     setAborted(false);
+    setLimitResumeAt(null);
     setSelection(new Set());
   }, []);
 
   return useMemo(
-    () => ({ aborted, abort, clear, items, load, manualBusy, running, selection, setSelection, start, sync }),
-    [aborted, abort, clear, items, load, manualBusy, running, selection, start, sync]
+    () => ({ aborted, abort, clear, items, limitResumeAt, load, manualBusy, running, selection, setSelection, start, sync }),
+    [aborted, abort, clear, items, limitResumeAt, load, manualBusy, running, selection, start, sync]
   );
 }

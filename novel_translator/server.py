@@ -377,6 +377,7 @@ class Handler(BaseHTTPRequestHandler):
                 "translation_reasoning_effort": saved["translation_reasoning_effort"],
                 "glossary_reasoning_effort": saved["glossary_reasoning_effort"],
                 "codex_fast_mode": saved["codex_fast_mode"],
+                "codex_wait_for_limit_reset": saved["codex_wait_for_limit_reset"],
                 "codex_translation_model": saved["codex_translation_model"],
                 "codex_glossary_model": saved["codex_glossary_model"],
                 "translation_model": saved["translation_model"],

@@ -7,6 +7,7 @@ from typing import Any, Callable
 from .chapters import source_path, split_chapter, write_translation
 from .config import load_config
 from .codex_backend import (
+    CODEX_INCOMPLETE_STREAM_MESSAGE,
     CODEX_PREMATURE_RESPONSE_MESSAGE,
     CODEX_TIMEOUT_MESSAGE,
     call_codex,
@@ -145,6 +146,7 @@ def is_retryable_translation_request_error(error: AppError) -> bool:
         OPENROUTER_TIMEOUT_MESSAGE in message
         or CODEX_TIMEOUT_MESSAGE in message
         or CODEX_PREMATURE_RESPONSE_MESSAGE in message
+        or CODEX_INCOMPLETE_STREAM_MESSAGE in message
         or is_retryable_service_unavailable(message)
     )
 
@@ -244,19 +246,27 @@ def _populate_glossary_for_chapter(
             update_log_context(attempt=retry_index + 1)
             if should_abort and should_abort():
                 raise AppError("Bulk translation aborted.", 409)
-            api_response = configured_api_call(
-                call_api,
-                api_key,
-                config["glossary_model"],
-                retry_messages,
-                config["glossary_provider"],
-                config["glossary_backend"],
-                config["codex_glossary_model"],
-                GLOSSARY_SCHEMA,
-                codex_cache_key(novel, "glossary"),
-                config["glossary_reasoning_effort"],
-                config["codex_fast_mode"],
-            )
+            try:
+                api_response = configured_api_call(
+                    call_api,
+                    api_key,
+                    config["glossary_model"],
+                    retry_messages,
+                    config["glossary_provider"],
+                    config["glossary_backend"],
+                    config["codex_glossary_model"],
+                    GLOSSARY_SCHEMA,
+                    codex_cache_key(novel, "glossary"),
+                    config["glossary_reasoning_effort"],
+                    config["codex_fast_mode"],
+                )
+            except AppError as exc:
+                # A cut-off stream is sent again, like a translation request.
+                if not is_retryable_translation_request_error(exc) or retry_index == TRANSLATION_JSON_RETRIES:
+                    raise
+                log_activity("retry", reason=str(exc))
+                wait_before_retry(exc, retry_index, should_abort)
+                continue
             try:
                 updates = parse_glossary_response(api_response)
                 break

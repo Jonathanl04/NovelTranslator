@@ -309,6 +309,35 @@ class BulkPipelineSchedulingTests(unittest.TestCase):
         self.assertEqual(started, [f"{index:03d}.txt" for index in range(6)])
         self.assertEqual([item["status"] for item in state["items"]], ["done"] * 6)
 
+    def test_chapters_finishing_during_a_long_glossary_step_are_marked_done(self):
+        release_glossary = threading.Event()
+        glossary_started = threading.Event()
+
+        def translate(novel, filename, on_glossary_ready=None, **kwargs):
+            if filename == "001.txt":
+                glossary_started.set()
+                self.assertTrue(release_glossary.wait(5))
+            on_glossary_ready([])
+            if filename == "000.txt":
+                # Finish only once the dispatcher is waiting on 001's glossary.
+                self.assertTrue(glossary_started.wait(5))
+                time.sleep(0.1)
+            return {"filename": filename}
+
+        self.start(translate, concurrency=2, count=2)
+        try:
+            deadline = time.time() + 5
+            while time.time() < deadline and read_state("Book")["items"][0]["status"] != "done":
+                time.sleep(0.02)
+            # 001's glossary step is still running, yet 000 shows as done.
+            self.assertEqual(
+                [item["status"] for item in read_state("Book")["items"]], ["done", "translating"]
+            )
+        finally:
+            release_glossary.set()
+        state = wait_until_idle("Book")
+        self.assertEqual([item["status"] for item in state["items"]], ["done", "done"])
+
     def test_failure_stops_new_chapters_but_lets_in_flight_ones_finish(self):
         started: list[str] = []
         release = threading.Event()
@@ -418,6 +447,27 @@ class RateLimitRetryTests(unittest.TestCase):
                 )
         self.assertIn("Sky.", result["translated"])
         self.assertEqual(call.call_count, 2)
+        self.assertEqual(call.call_args_list[0], call.call_args_list[1])
+
+    def test_cut_off_glossary_request_is_retried(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "Book" / "source"
+            source.mkdir(parents=True)
+            (source / "001.txt").write_text("Title\n天", encoding="utf-8")
+            call = Mock(
+                side_effect=[
+                    AppError(translation.CODEX_INCOMPLETE_STREAM_MESSAGE, 502),
+                    {"glossary_updates": []},
+                    {"translated_title": "Title", "translated_body": "Sky."},
+                ]
+            )
+            with patch.multiple(
+                settings, DATA_ROOT=root, OUTPUT_ROOT=root, TRANSLATED_ROOT=root, GLOSSARY_ROOT=root
+            ), patch.object(translation, "load_config", return_value=base_config("full", 3)):
+                result = translation.translate_chapter("Book", "001.txt", call, populate_glossary=True)
+        self.assertIn("Sky.", result["translated"])
+        self.assertEqual(call.call_count, 3)
         self.assertEqual(call.call_args_list[0], call.call_args_list[1])
 
 

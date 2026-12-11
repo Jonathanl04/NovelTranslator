@@ -177,7 +177,7 @@ const RecentBooks = memo(function RecentBooks({ compact }: { compact: boolean })
 
 function ActiveJobs({ compact }: { compact: boolean }) {
   const { cancelScrape, scrapeState, metadataByName } = useLibraryContext();
-  const { novel, queueActive, bulk, metadata } = useBook();
+  const { novel, queueActive, bulk, counts, metadata } = useBook();
   const chapterItems = bulk.items.filter((item) => item.mode !== "name");
   const translatedItems = chapterItems.filter((item) => item.status === "done" || item.status === "failed").length;
   const showTranslation = queueActive && chapterItems.length > 0;
@@ -201,7 +201,7 @@ function ActiveJobs({ compact }: { compact: boolean }) {
         <JobCard
           to={bookPath(novel)}
           icon={BookOpen}
-          label="Translating"
+          label={counts.limited > 0 && bulk.limitResumeAt !== null ? "Paused for usage limit" : "Translating"}
           detail={displayTitle(metadata, novel)}
           current={translatedItems}
           total={chapterItems.length}

@@ -68,6 +68,7 @@ export type Config = {
   translation_reasoning_effort: ReasoningEffort;
   glossary_reasoning_effort: ReasoningEffort;
   codex_fast_mode: boolean;
+  codex_wait_for_limit_reset: boolean;
   codex_translation_model: string;
   codex_glossary_model: string;
   translation_model: string;
@@ -174,8 +175,8 @@ export type Usage = {
 export type BulkStatus = "pending" | "translating" | "done" | "failed" | "aborted";
 export type BulkMode = "full" | "only" | "name";
 
-/** What a translating chapter is doing right now. */
-export type BulkPhase = "glossary" | "waiting" | "translating";
+/** What a translating chapter is doing right now; "limit" holds a request until a Codex usage window resets. */
+export type BulkPhase = "glossary" | "waiting" | "translating" | "limit";
 
 export type BulkItem = {
   filename: string;
@@ -191,6 +192,8 @@ export type BulkTranslationState = {
   running: boolean;
   aborted: boolean;
   items: BulkItem[];
+  /** While chapters wait out a Codex usage limit: when they retry (Unix seconds). */
+  limit_resume_at?: number;
 };
 
 export type QidianAuthState = {

@@ -36,6 +36,7 @@
     --color-foreground: var(--foreground);
     --color-background: var(--background);
     --color-success: var(--success);
+    --color-warning: var(--warning);
     --color-highlight: var(--highlight);
     --radius-sm: calc(var(--radius) * 0.6);
     --radius-md: calc(var(--radius) * 0.8);
@@ -68,6 +69,7 @@
     --field: #b4b8c0;
     --ring: #67676f;
     --success: #15803d;
+    --warning: #b45309;
     --highlight: #010429;
     --radius: 0.5rem;
     --sidebar: #ebedf0;
@@ -102,6 +104,7 @@
     --field: #45484f;
     --ring: #a0a4ac;
     --success: #4ade80;
+    --warning: #fbbf24;
     --highlight: #fefbd6;
     --sidebar: #1b1c1f;
     --sidebar-foreground: #f2f2f3;

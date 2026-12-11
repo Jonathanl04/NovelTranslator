@@ -254,6 +254,12 @@ export function SettingsPage({
     await onSaveConfig(patch);
   }
 
+  async function toggleCodexLimitWait(enabled: boolean) {
+    const patch: Partial<Config> = { codex_wait_for_limit_reset: enabled };
+    onConfigChange(patch);
+    await onSaveConfig(patch);
+  }
+
   async function selectGlossaryStrategy(strategy: GlossaryStrategy) {
     const patch: Partial<Config> = { glossary_strategy: strategy };
     onConfigChange(patch);
@@ -389,6 +395,22 @@ export function SettingsPage({
                   <span className="text-sm font-medium">Fast mode</span>
                   <span className="text-xs text-muted-foreground">
                     Supported Codex models run about 1.5× faster and consume more ChatGPT credits.
+                  </span>
+                </span>
+              </label>
+              <label htmlFor="codex-limit-wait-settings" className="flex items-start gap-3 rounded-md border p-3">
+                <input
+                  id="codex-limit-wait-settings"
+                  type="checkbox"
+                  className="mt-0.5 size-4 accent-foreground"
+                  checked={config.codex_wait_for_limit_reset}
+                  onChange={(event) => void toggleCodexLimitWait(event.target.checked)}
+                />
+                <span className="grid gap-0.5">
+                  <span className="text-sm font-medium">Wait for usage limit reset</span>
+                  <span className="text-xs text-muted-foreground">
+                    When a ChatGPT usage limit runs out during bulk translation, pause the queue and resume
+                    automatically once it resets instead of stopping with a failure.
                   </span>
                 </span>
               </label>
