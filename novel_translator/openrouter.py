@@ -9,7 +9,7 @@ from typing import Any
 
 from . import settings
 from .errors import AppError
-from .failure_log import log_llm_failure
+from .failure_log import log_request_error
 from .usage import record_llm_usage
 
 
@@ -126,6 +126,11 @@ def call_openrouter(
     return post_openrouter(api_key, model, payload, opener)
 
 
+def openrouter_log_model(usage_model: str, payload: dict[str, Any]) -> str:
+    provider = provider_from_payload(payload)
+    return f"openrouter:{usage_model}" + (f" via {provider}" if provider else "")
+
+
 def post_openrouter(api_key: str, usage_model: str, payload: dict[str, Any], opener: Any) -> dict[str, Any]:
     request = urllib.request.Request(
         settings.OPENROUTER_URL,
@@ -136,11 +141,12 @@ def post_openrouter(api_key: str, usage_model: str, payload: dict[str, Any], ope
         },
         method="POST",
     )
+    log_model = openrouter_log_model(usage_model, payload)
     try:
         with opener(request, timeout=OPENROUTER_TIMEOUT_SECONDS) as response:
             raw = response.read().decode("utf-8")
     except TimeoutError as exc:
-        log_llm_failure("timeout", payload, str(exc) or OPENROUTER_TIMEOUT_MESSAGE)
+        log_request_error("timeout", str(exc) or OPENROUTER_TIMEOUT_MESSAGE, log_model)
         raise AppError(OPENROUTER_TIMEOUT_MESSAGE, 502) from exc
     except urllib.error.HTTPError as exc:
         detail = exc.read().decode("utf-8", errors="replace")
@@ -159,19 +165,19 @@ def post_openrouter(api_key: str, usage_model: str, payload: dict[str, Any], ope
             retry_payload = dict(payload)
             retry_payload.pop("response_format", None)
             return post_openrouter(api_key, usage_model, retry_payload, opener)
-        log_llm_failure("http_error", payload, f"HTTP {exc.code}", raw_response=detail)
+        log_request_error("http_error", f"HTTP {exc.code}", log_model, raw_response=detail)
         raise AppError(f"OpenRouter request failed: HTTP {exc.code} {detail}", 502) from exc
     except urllib.error.URLError as exc:
         if isinstance(exc.reason, TimeoutError):
-            log_llm_failure("timeout", payload, str(exc.reason) or OPENROUTER_TIMEOUT_MESSAGE)
+            log_request_error("timeout", str(exc.reason) or OPENROUTER_TIMEOUT_MESSAGE, log_model)
             raise AppError(OPENROUTER_TIMEOUT_MESSAGE, 502) from exc
-        log_llm_failure("url_error", payload, str(exc.reason))
+        log_request_error("url_error", str(exc.reason), log_model)
         raise AppError(f"OpenRouter request failed: {exc.reason}", 502) from exc
 
     try:
         data = json.loads(raw)
     except json.JSONDecodeError as exc:
-        log_llm_failure("invalid_api_json", payload, str(exc), raw_response=raw)
+        log_request_error("invalid_api_json", str(exc), log_model, raw_response=raw)
         raise AppError("OpenRouter returned invalid API JSON.", 502) from exc
 
     if isinstance(data, dict):

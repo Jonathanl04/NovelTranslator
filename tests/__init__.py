@@ -24,3 +24,4 @@ for _name in (
 os.environ["NOVEL_TRANSLATOR_CONFIG_PATH"] = os.path.join(_TEST_DATA_DIR, "translator_config.json")
 os.environ["NOVEL_TRANSLATOR_GLOSSARY_PATH"] = os.path.join(_TEST_DATA_DIR, "glossary.json")
 os.environ["NOVEL_TRANSLATOR_FAILURE_LOG"] = os.path.join(_TEST_DATA_DIR, "logs", "llm_failures.jsonl")
+os.environ["NOVEL_TRANSLATOR_ACTIVITY_LOG"] = os.path.join(_TEST_DATA_DIR, "logs", "activity.jsonl")

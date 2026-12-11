@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
+import time
 from threading import Condition, Event, Lock, Thread, current_thread
 from typing import Any, Callable
 
@@ -12,6 +13,7 @@ from .config import (
     safe_file_stem,
     translation_concurrency_for_config,
 )
+from .activity_log import log_activity
 from .errors import AppError
 from .glossary import glossary_path, load_glossary, merge_glossary_entries
 from .glossary_strategy import (
@@ -359,6 +361,7 @@ def _process_bulk_translation_queue(novel: str, abort_event: Event) -> None:
                         isinstance(exc, AppError)
                         and str(exc) == BULK_TRANSLATION_ABORTED_MESSAGE
                     ):
+                        log_activity("chapter_aborted", novel=novel, chapter=item["filename"])
                         state_item["status"] = "aborted"
                         state_item["message"] = "Aborted by user"
                     else:
@@ -457,6 +460,16 @@ def _process_bulk_translation_queue(novel: str, abort_event: Event) -> None:
         finally:
             if holds_slot:
                 release_translation_slot()
+
+    started = time.monotonic()
+    with _bulk_lock:
+        queued = sum(1 for item in load_bulk_state(novel)["items"] if item["status"] == "pending")
+    log_activity(
+        "bulk_started",
+        novel=novel,
+        chapters=queued,
+        concurrency=translation_concurrency_for_config(load_config()),
+    )
 
     try:
         while True:
@@ -585,9 +598,18 @@ def _process_bulk_translation_queue(novel: str, abort_event: Event) -> None:
         executor.shutdown(wait=True)
         with _bulk_lock:
             flush_pending_glossary_updates(novel, pending_existing_glossary_updates)
+            final_state = load_bulk_state(novel)
             if _bulk_workers.get(novel) is current_thread():
-                state = load_bulk_state(novel)
-                state["running"] = False
-                save_bulk_state(novel, state)
+                final_state["running"] = False
+                save_bulk_state(novel, final_state)
                 _bulk_workers.pop(novel, None)
                 _bulk_abort_events.pop(novel, None)
+        counts: dict[str, int] = {}
+        for item in final_state["items"]:
+            counts[item["status"]] = counts.get(item["status"], 0) + 1
+        log_activity(
+            "bulk_aborted" if abort_event.is_set() else "bulk_finished",
+            novel=novel,
+            seconds=round(time.monotonic() - started, 1),
+            **counts,
+        )

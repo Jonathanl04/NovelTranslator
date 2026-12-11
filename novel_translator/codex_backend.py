@@ -10,6 +10,7 @@ from typing import Any
 import requests
 
 from .errors import AppError
+from .failure_log import log_request_error
 from .usage import record_llm_usage
 
 
@@ -361,10 +362,13 @@ class CodexService:
                 reasoning_effort,
                 fast_mode,
             )
-        except AppError:
+        except AppError as exc:
+            log_request_error("codex_request_error", str(exc), f"codex:{model}")
             raise
         except Exception as exc:
-            raise AppError(f"Codex request failed: {exc}", 502) from exc
+            error = AppError(f"Codex request failed: {exc}", 502)
+            log_request_error("codex_request_error", str(error), f"codex:{model}")
+            raise error from exc
 
         record_llm_usage(f"codex:{model}", response)
         try:

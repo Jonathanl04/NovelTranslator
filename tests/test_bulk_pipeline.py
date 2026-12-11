@@ -116,6 +116,7 @@ class BulkPipelineRequestTests(unittest.TestCase):
                 TRANSLATED_ROOT=root,
                 GLOSSARY_ROOT=root,
                 LLM_FAILURE_LOG=root / "failures.jsonl",
+                ACTIVITY_LOG=root / "activity.jsonl",
             ), patch.object(translation, "load_config", return_value=config), patch.object(
                 bulk_translate, "load_config", return_value=config
             ), patch.object(translation, "configured_api_call", fake_api_call):
@@ -130,7 +131,25 @@ class BulkPipelineRequestTests(unittest.TestCase):
                 glossary = json.loads(
                     (root / "Book" / "glossary" / "glossary.json").read_text(encoding="utf-8")
                 )
+                activity = [
+                    json.loads(line)
+                    for line in (root / "activity.jsonl").read_text(encoding="utf-8").splitlines()
+                ]
             self.assertEqual([item["status"] for item in state["items"]], ["done"] * len(TERMS))
+            chapters = [f"{index + 1:03d}.txt" for index in range(len(TERMS))]
+            # Glossary steps log in chapter order; translations can finish in any order,
+            # but each is tagged with its own chapter even when they run at once.
+            self.assertEqual(
+                [entry["chapter"] for entry in activity if entry["event"] == "glossary_done"],
+                chapters,
+            )
+            self.assertEqual(
+                sorted(entry["chapter"] for entry in activity if entry["event"] == "translation_done"),
+                chapters,
+            )
+            self.assertEqual(activity[0]["event"], "bulk_started")
+            self.assertEqual(activity[-1]["event"], "bulk_finished")
+            self.assertEqual(activity[-1]["done"], len(TERMS))
             return sorted(requests), max_active, {"glossary": glossary, "state": state}
 
     def assert_same_requests(self, strategy: str) -> None:

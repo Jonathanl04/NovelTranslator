@@ -144,9 +144,17 @@ data/<novel>/source/       Source chapters and cover
 data/<novel>/translated/   English chapters and EPUB exports
 data/<novel>/glossary/     Novel-specific glossary
 data/bulk/                 Saved bulk translation progress
-data/logs/                 LLM failure logs
+data/logs/                 Activity and LLM failure logs
 data/translator_config.json Local settings and API key
 ```
+
+`data/logs/activity.jsonl` has one line per translation event: bulk runs starting and
+stopping, each chapter's glossary step and translation finishing (with time and tokens),
+retries with their reason, and failures. The server console prints the same lines.
+`data/logs/llm_failures.jsonl` keeps the details of failed requests and unusable
+responses, tagged with the novel, chapter, request kind, attempt and model. Both rotate
+by size (activity at 5 MB, failures at 10 MB) and keep three older files, such as
+`activity.1.jsonl`.
 
 Deleting a book from its page removes its source chapters, translations, glossary, and saved bulk state.
 

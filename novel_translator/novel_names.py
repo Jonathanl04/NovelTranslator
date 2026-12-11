@@ -3,6 +3,8 @@ import threading
 from pathlib import Path
 from typing import Any, Callable
 
+from .activity_log import log_activity, usage_fields
+from .log_context import log_context
 from . import settings
 from .chapters import safe_segment
 from .config import load_config
@@ -48,6 +50,21 @@ def ensure_translated_novel_name(
     output_root: Path | None = None,
     call_api: Any = None,
     should_abort: Callable[[], bool] | None = None,
+) -> str:
+    with log_context(novel=novel, kind="title"):
+        try:
+            return _ensure_translated_novel_name(novel, output_root, call_api, should_abort)
+        except Exception as exc:
+            if not (isinstance(exc, AppError) and str(exc) == "Bulk translation aborted."):
+                log_activity("title_failed", error=str(exc))
+            raise
+
+
+def _ensure_translated_novel_name(
+    novel: str,
+    output_root: Path | None,
+    call_api: Any,
+    should_abort: Callable[[], bool] | None,
 ) -> str:
     safe_novel = safe_segment(novel, "novel")
     existing = load_novel_display_name(safe_novel, output_root)
@@ -98,6 +115,7 @@ def ensure_translated_novel_name(
         metadata["name"] = safe_novel
         metadata["translated_name"] = translated_name
         write_json(novel_metadata_path(safe_novel, output_root), metadata)
+    log_activity("title_translated", translated_name=translated_name, **usage_fields(response))
     return translated_name
 
 

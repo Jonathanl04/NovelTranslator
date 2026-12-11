@@ -13,7 +13,9 @@ from .codex_backend import (
 )
 from .openrouter import OPENROUTER_TIMEOUT_MESSAGE, call_openrouter
 from .errors import AppError
+from .activity_log import log_activity, usage_fields
 from .failure_log import log_llm_failure
+from .log_context import log_context, update_log_context
 from .glossary import glossary_path, glossary_prompt, load_glossary, merge_glossary_entries
 from .glossary_strategy import recent_glossary_for_chapter
 from .json_store import write_json
@@ -115,14 +117,26 @@ def llm_request_payload(model: str, messages: list[dict[str, str]]) -> dict[str,
     }
 
 
+def workload_model_label(config: dict[str, Any], workload: str) -> str:
+    """The model a workload really calls, as logs should name it."""
+    if config[f"{workload}_backend"] == "codex":
+        return f"codex:{config[f'codex_{workload}_model']}"
+    provider = config.get(f"{workload}_provider", "")
+    return f"openrouter:{config[f'{workload}_model']}" + (f" via {provider}" if provider else "")
+
+
 def log_parse_failure(
     event: str,
     model: str,
     messages: list[dict[str, str]],
-    response: dict[str, Any],
-    error: AppError,
+    response: Any,
+    error: Exception,
 ) -> None:
-    log_llm_failure(event, llm_request_payload(model, messages), str(error), response=response)
+    log_llm_failure(event, {"model": model, "messages": messages}, str(error), response=response)
+
+
+def is_abort_error(error: BaseException) -> bool:
+    return isinstance(error, AppError) and str(error) == "Bulk translation aborted."
 
 
 def is_retryable_translation_request_error(error: AppError) -> bool:
@@ -177,6 +191,32 @@ def populate_glossary_for_chapter(
     deferred_existing_updates: list[dict[str, Any]] | None = None,
     prompt_glossary: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, str]]:
+    with log_context(novel=novel, chapter=filename, kind="glossary"):
+        try:
+            return _populate_glossary_for_chapter(
+                novel,
+                filename,
+                call_api,
+                should_abort,
+                defer_existing_updates,
+                deferred_existing_updates,
+                prompt_glossary,
+            )
+        except Exception as exc:
+            if not is_abort_error(exc):
+                log_activity("glossary_failed", error=str(exc))
+            raise
+
+
+def _populate_glossary_for_chapter(
+    novel: str,
+    filename: str,
+    call_api: Any,
+    should_abort: Callable[[], bool] | None,
+    defer_existing_updates: bool,
+    deferred_existing_updates: list[dict[str, Any]] | None,
+    prompt_glossary: list[dict[str, Any]] | None,
+) -> list[dict[str, str]]:
     config = load_config()
     api_key = config["openrouter_api_key"]
     require_workload_backend(config, "glossary")
@@ -195,10 +235,13 @@ def populate_glossary_for_chapter(
     )
     retry_messages = messages
     api_response: dict[str, Any] = {}
+    model_label = workload_model_label(config, "glossary")
+    started = time.monotonic()
     if should_abort and should_abort():
         raise AppError("Bulk translation aborted.", 409)
     try:
         for retry_index in range(TRANSLATION_JSON_RETRIES + 1):
+            update_log_context(attempt=retry_index + 1)
             if should_abort and should_abort():
                 raise AppError("Bulk translation aborted.", 409)
             api_response = configured_api_call(
@@ -218,9 +261,10 @@ def populate_glossary_for_chapter(
                 updates = parse_glossary_response(api_response)
                 break
             except AppError as exc:
-                log_parse_failure("glossary_parse_error", config["glossary_model"], retry_messages, api_response, exc)
+                log_parse_failure("glossary_parse_error", model_label, retry_messages, api_response, exc)
                 if INVALID_GLOSSARY_JSON_MESSAGE not in str(exc) or retry_index == TRANSLATION_JSON_RETRIES:
                     raise
+                log_activity("retry", reason=str(exc))
                 retry_messages = build_invalid_glossary_json_retry_messages(
                     retry_messages, response_message_content(api_response)
                 )
@@ -251,6 +295,15 @@ def populate_glossary_for_chapter(
         else:
             merged = merge_glossary_entries(current_glossary, updates)
         write_json(glossary_path(novel), merged)
+    log_activity(
+        "glossary_done",
+        model=model_label,
+        seconds=round(time.monotonic() - started, 1),
+        requests=retry_index + 1,
+        terms_returned=len(updates),
+        new_terms=len(merged) - len(current_glossary),
+        **usage_fields(api_response),
+    )
     return merged
 
 
@@ -273,6 +326,36 @@ def translate_chapter(
     Bulk translation uses it to start the next chapter's glossary step while
     this chapter is still translating, without changing either request.
     """
+    with log_context(novel=novel, chapter=filename, kind="translation"):
+        try:
+            return _translate_chapter(
+                novel,
+                filename,
+                call_api,
+                populate_glossary,
+                should_abort,
+                defer_existing_glossary_updates,
+                deferred_existing_glossary_updates,
+                glossary_prompt_entries,
+                on_glossary_ready,
+            )
+        except Exception as exc:
+            if not is_abort_error(exc):
+                log_activity("chapter_failed", error=str(exc))
+            raise
+
+
+def _translate_chapter(
+    novel: str,
+    filename: str,
+    call_api: Any,
+    populate_glossary: bool,
+    should_abort: Callable[[], bool] | None,
+    defer_existing_glossary_updates: bool,
+    deferred_existing_glossary_updates: list[dict[str, Any]] | None,
+    glossary_prompt_entries: list[dict[str, Any]] | None,
+    on_glossary_ready: Callable[[list[dict[str, Any]]], None] | None,
+) -> dict[str, Any]:
     config = load_config()
     api_key = config["openrouter_api_key"]
     require_workload_backend(config, "translation")
@@ -297,10 +380,15 @@ def translate_chapter(
     if on_glossary_ready is not None:
         on_glossary_ready(glossary)
     retry_messages = messages
+    model_label = workload_model_label(config, "translation")
+    started = time.monotonic()
+    requests_sent = 0
     try:
         for retry_index in range(TRANSLATION_JSON_RETRIES + 1):
+            update_log_context(attempt=retry_index + 1)
             if should_abort and should_abort():
                 raise AppError("Bulk translation aborted.", 409)
+            requests_sent += 1
             try:
                 api_response = configured_api_call(
                     call_api,
@@ -318,18 +406,21 @@ def translate_chapter(
             except AppError as exc:
                 if not is_retryable_translation_request_error(exc) or retry_index == TRANSLATION_JSON_RETRIES:
                     raise
+                log_activity("retry", reason=str(exc))
                 wait_before_retry(exc, retry_index, should_abort)
                 continue
             try:
                 parsed = parse_translation_response(api_response, body)
+                final_response = api_response
                 break
             except AppError as exc:
-                log_parse_failure("translation_parse_error", config["translation_model"], retry_messages, api_response, exc)
+                log_parse_failure("translation_parse_error", model_label, retry_messages, api_response, exc)
                 if (
                     INVALID_TRANSLATION_JSON_MESSAGE not in str(exc)
                     and INCOMPLETE_TRANSLATION_MESSAGE not in str(exc)
                 ) or retry_index == TRANSLATION_JSON_RETRIES:
                     raise
+                log_activity("retry", reason=str(exc))
                 retry_content = response_message_content(api_response)
                 if INCOMPLETE_TRANSLATION_MESSAGE in str(exc):
                     retry_messages = build_incomplete_translation_retry_messages(
@@ -343,7 +434,10 @@ def translate_chapter(
         if "still contains Chinese or Korean source-language text" not in str(exc):
             raise
         draft_json = response_message_content(api_response)
+        update_log_context(kind="fragment_repair", attempt=1)
+        log_activity("retry", reason=str(exc))
         try:
+            requests_sent += 1
             fragment_response = configured_api_call(
                 call_api,
                 api_key,
@@ -362,16 +456,23 @@ def translate_chapter(
                 draft_json, parse_fragment_replacements(fragment_response)
             )
             parsed = parse_translation_response(json.loads(compact_json), body)
+            final_response = fragment_response
         except (AppError, json.JSONDecodeError) as exc:
-            log_llm_failure(
+            if is_abort_error(exc):
+                raise
+            log_parse_failure(
                 "fragment_repair_parse_error",
-                llm_request_payload(config["translation_model"], build_fragment_repair_messages(retry_messages, draft_json)),
-                str(exc),
-                response=locals().get("fragment_response"),
+                model_label,
+                build_fragment_repair_messages(retry_messages, draft_json),
+                locals().get("fragment_response"),
+                exc,
             )
             repair_messages = build_repair_messages(title, body, draft_json)
             if should_abort and should_abort():
                 raise AppError("Bulk translation aborted.", 409)
+            update_log_context(kind="full_repair", attempt=1)
+            log_activity("retry", reason=str(exc))
+            requests_sent += 1
             repair_response = configured_api_call(
                 call_api,
                 api_key,
@@ -386,8 +487,9 @@ def translate_chapter(
             )
             try:
                 parsed = parse_translation_response(repair_response, body)
+                final_response = repair_response
             except AppError as exc:
-                log_parse_failure("full_repair_parse_error", config["translation_model"], repair_messages, repair_response, exc)
+                log_parse_failure("full_repair_parse_error", model_label, repair_messages, repair_response, exc)
                 raise
 
     with state_lock:
@@ -398,6 +500,14 @@ def translate_chapter(
             novel, filename, parsed["translated_title"], parsed["translated_body"]
         )
 
+    update_log_context(kind="translation", attempt=None)
+    log_activity(
+        "translation_done",
+        model=model_label,
+        seconds=round(time.monotonic() - started, 1),
+        requests=requests_sent,
+        **usage_fields(final_response),
+    )
     return {
         "filename": filename,
         "translated": output.read_text(encoding="utf-8"),
