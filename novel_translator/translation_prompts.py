@@ -41,27 +41,12 @@ or soften crude speech or profanity.
 """.strip()
 
 
-# The glossary prompt keeps whole blocks of this many entries in the system
-# prompt and sends the rest in the user message. Entries are appended as the
-# glossary grows, so the system prompt only changes once per block and stays
-# byte-identical between chapters in the meantime, which the Codex prompt cache
-# needs to get a hit.
-GLOSSARY_CACHE_BLOCK_SIZE = 50
-
-
-def build_cached_prefix(
-    glossary: list[dict[str, Any]], more_entries_in_task: bool = False
-) -> str:
-    glossary_text = (
-        "Listed in the task message."
-        if more_entries_in_task and not glossary
-        else glossary_prompt(glossary)
-    )
+def build_cached_prefix(glossary: list[dict[str, Any]]) -> str:
     return f"""
 {SHARED_PROMPT_PREFIX}
 
 Established glossary:
-{glossary_text}
+{glossary_prompt(glossary)}
 """.strip()
 
 
@@ -114,16 +99,8 @@ Chapter body:
 def build_glossary_messages(
     title: str, body: str, glossary: list[dict[str, Any]]
 ) -> list[dict[str, str]]:
-    cached_count = len(glossary) - len(glossary) % GLOSSARY_CACHE_BLOCK_SIZE
-    cached_entries, recent_entries = glossary[:cached_count], glossary[cached_count:]
-    recent_block = (
-        "More established glossary entries (treat these exactly like the "
-        f"established glossary):\n{glossary_prompt(recent_entries)}\n\n"
-        if recent_entries
-        else ""
-    )
     user = f"""
-{recent_block}Task: Extract glossary entries from the provided chapter.
+Task: Extract glossary entries from the provided chapter.
 
 Return only valid JSON with:
 {{
@@ -153,10 +130,11 @@ Chapter title:
 Chapter body:
 {body}
     """.strip()
-    return [
-        {"role": "system", "content": build_cached_prefix(cached_entries, bool(recent_entries))},
-        {"role": "user", "content": user},
-    ]
+    # The whole glossary goes in the system prompt. The Codex prompt cache
+    # matches the longest unchanged token prefix, and entries are only
+    # appended between chapters, so each request reuses the previous one's
+    # glossary and only the new entries and the chapter are uncached.
+    return [{"role": "system", "content": build_cached_prefix(glossary)}, {"role": "user", "content": user}]
 
 
 def build_invalid_glossary_json_retry_messages(

@@ -1519,26 +1519,23 @@ class TranslatorAppTests(unittest.TestCase):
                 ],
             )
 
-    def test_glossary_prompt_keeps_whole_glossary_blocks_in_system_prompt(self) -> None:
+    def test_glossary_prompt_only_appends_to_system_prompt_as_glossary_grows(self) -> None:
         def entries(count: int) -> list[dict[str, str]]:
             return [
                 {"source_term": f"词{i}", "english_term": f"Term {i}", "category": "term", "gender_or_pronoun": ""}
                 for i in range(count)
             ]
 
-        from novel_translator.translation_prompts import GLOSSARY_CACHE_BLOCK_SIZE as size
-        first_system, first_user = app.build_glossary_messages("第1章", "正文", entries(size + 3))
-        second_system, second_user = app.build_glossary_messages("第2章", "正文二", entries(size + 9))
+        first_system, first_user = app.build_glossary_messages("第1章", "正文", entries(53))
+        second_system, second_user = app.build_glossary_messages("第2章", "正文二", entries(59))
 
-        self.assertEqual(first_system, second_system)
-        self.assertIn(f"Term {size - 1}", first_system["content"])
-        self.assertNotIn(f"Term {size}\n", first_system["content"])
-        self.assertIn(f"Term {size + 2}", first_user["content"])
-        self.assertIn(f"Term {size + 8}", second_user["content"])
-
-        small_system, small_user = app.build_glossary_messages("第1章", "正文", entries(3))
-        self.assertIn("Listed in the task message.", small_system["content"])
-        self.assertIn("Term 2", small_user["content"])
+        # The prompt cache reuses the longest unchanged prefix, so the earlier
+        # system prompt must stay the start of the later one.
+        self.assertTrue(second_system["content"].startswith(first_system["content"]))
+        self.assertIn("Term 52", first_system["content"])
+        self.assertIn("Term 58", second_system["content"])
+        self.assertNotIn("Term", first_user["content"])
+        self.assertNotIn("Term", second_user["content"])
 
     def test_glossary_prompt_does_not_hardcode_category_options(self) -> None:
         messages = app.build_glossary_messages("第1章", "正文", [])
