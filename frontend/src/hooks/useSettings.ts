@@ -19,6 +19,7 @@ const emptyConfig: Config = {
   glossary_model: "",
   glossary_provider: "",
   glossary_strategy: "full",
+  translation_concurrency: 4,
   added_models: [],
 };
 
@@ -96,6 +97,7 @@ export function useSettings(onStatus: (message: string, isError?: boolean) => vo
           glossary_model: nextConfig.glossary_model,
           glossary_provider: nextConfig.glossary_provider,
           glossary_strategy: nextConfig.glossary_strategy,
+          translation_concurrency: nextConfig.translation_concurrency,
           added_models: nextConfig.added_models,
         });
         if (version !== requestVersion.current) return;

@@ -8,6 +8,8 @@ from .json_store import read_json, write_json
 ALLOWED_BACKENDS = {"openrouter", "codex"}
 ALLOWED_REASONING_EFFORTS = {"none", "low", "medium", "high"}
 ALLOWED_GLOSSARY_STRATEGIES = {"full", "rolling"}
+DEFAULT_TRANSLATION_CONCURRENCY = 4
+MAX_TRANSLATION_CONCURRENCY = 8
 
 
 def load_config() -> dict[str, Any]:
@@ -50,6 +52,7 @@ def load_config() -> dict[str, Any]:
         "glossary_model": glossary_model,
         "glossary_provider": glossary_provider,
         "glossary_strategy": glossary_strategy_for_config(config),
+        "translation_concurrency": translation_concurrency_for_config(config),
         "added_models": normalize_models(config.get("added_models", config.get("favorite_models", []))),
     }
 
@@ -99,6 +102,7 @@ def save_config(config: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(codex_fast_mode, bool):
         raise AppError("codex_fast_mode must be true or false.")
     glossary_strategy = selected_glossary_strategy(config, current)
+    translation_concurrency = selected_translation_concurrency(config, current)
     codex_translation_model = str(
         config.get("codex_translation_model", current["codex_translation_model"])
     ).strip()
@@ -123,6 +127,7 @@ def save_config(config: dict[str, Any]) -> dict[str, Any]:
         "glossary_model": glossary_model,
         "glossary_provider": glossary_provider,
         "glossary_strategy": glossary_strategy,
+        "translation_concurrency": translation_concurrency,
         "added_models": normalize_models(
             config.get("added_models", config.get("favorite_models", current["added_models"]))
         ),
@@ -148,6 +153,7 @@ def public_config() -> dict[str, Any]:
         "glossary_model": config["glossary_model"],
         "glossary_provider": config["glossary_provider"],
         "glossary_strategy": config["glossary_strategy"],
+        "translation_concurrency": config["translation_concurrency"],
         "added_models": config["added_models"],
     }
 
@@ -197,6 +203,26 @@ def selected_glossary_strategy(config: dict[str, Any], current: dict[str, Any]) 
     if strategy not in ALLOWED_GLOSSARY_STRATEGIES:
         raise AppError("glossary_strategy must be 'full' or 'rolling'.")
     return strategy
+
+
+def translation_concurrency_for_config(config: dict[str, Any]) -> int:
+    value = config.get("translation_concurrency", DEFAULT_TRANSLATION_CONCURRENCY)
+    if isinstance(value, bool) or not isinstance(value, int):
+        return DEFAULT_TRANSLATION_CONCURRENCY
+    return min(max(value, 1), MAX_TRANSLATION_CONCURRENCY)
+
+
+def selected_translation_concurrency(config: dict[str, Any], current: dict[str, Any]) -> int:
+    value = config.get("translation_concurrency", current["translation_concurrency"])
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, int)
+        or not 1 <= value <= MAX_TRANSLATION_CONCURRENCY
+    ):
+        raise AppError(
+            f"translation_concurrency must be a whole number from 1 to {MAX_TRANSLATION_CONCURRENCY}."
+        )
+    return value
 
 
 def safe_file_stem(value: str) -> str:

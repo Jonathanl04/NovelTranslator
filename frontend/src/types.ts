@@ -75,6 +75,7 @@ export type Config = {
   glossary_model: string;
   glossary_provider: string;
   glossary_strategy: GlossaryStrategy;
+  translation_concurrency: number;
   added_models: AddedModel[];
 };
 
@@ -173,12 +174,16 @@ export type Usage = {
 export type BulkStatus = "pending" | "translating" | "done" | "failed" | "aborted";
 export type BulkMode = "full" | "only" | "name";
 
+/** What a translating chapter is doing right now. */
+export type BulkPhase = "glossary" | "waiting" | "translating";
+
 export type BulkItem = {
   filename: string;
   title: string;
   status: BulkStatus;
   mode?: BulkMode;
   message?: string;
+  phase?: BulkPhase;
 };
 
 export type BulkTranslationState = {

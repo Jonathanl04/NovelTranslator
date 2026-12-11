@@ -78,6 +78,7 @@ export const api = {
     glossary_model: string;
     glossary_provider: string;
     glossary_strategy: Config["glossary_strategy"];
+    translation_concurrency: number;
     added_models: Config["added_models"];
   }) => request<Config>("/api/config", { method: "POST", body: JSON.stringify(payload) }),
   openrouterProviders: (model: string) =>

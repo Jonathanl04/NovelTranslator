@@ -1,11 +1,17 @@
 from __future__ import annotations
 
-from threading import Event, Lock, Thread, current_thread
-from typing import Any
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
+from threading import Condition, Event, Lock, Thread, current_thread
+from typing import Any, Callable
 
 from . import settings
 from .chapters import source_path
-from .config import load_config, safe_file_stem
+from .config import (
+    MAX_TRANSLATION_CONCURRENCY,
+    load_config,
+    safe_file_stem,
+    translation_concurrency_for_config,
+)
 from .errors import AppError
 from .glossary import glossary_path, load_glossary, merge_glossary_entries
 from .glossary_strategy import (
@@ -21,6 +27,9 @@ from .translation import translate_chapter
 
 ALLOWED_BULK_STATUSES = {"pending", "translating", "done", "failed", "aborted"}
 ALLOWED_BULK_MODES = {"full", "only", "name"}
+# What a translating chapter is doing: its glossary step, waiting with its
+# glossary ready for a translation slot, or sending its translation request.
+ALLOWED_BULK_PHASES = {"glossary", "waiting", "translating"}
 NOVEL_NAME_TRANSLATION_FILENAME = "__novel_name__"
 BULK_TRANSLATION_ABORTED_MESSAGE = "Bulk translation aborted."
 
@@ -66,6 +75,9 @@ def normalize_bulk_item(item: dict[str, Any]) -> dict[str, str]:
     normalized = {"filename": filename, "title": title, "status": status, "mode": mode}
     if message:
         normalized["message"] = message
+    phase = str(item.get("phase", "")).strip()
+    if status == "translating" and phase in ALLOWED_BULK_PHASES:
+        normalized["phase"] = phase
     return normalized
 
 
@@ -128,12 +140,18 @@ def queued_chapters(novel: str) -> set[str]:
     """Chapters an active bulk translation has yet to finish."""
     with _bulk_lock:
         state = load_bulk_state(novel)
+        worker = _bulk_workers.get(novel)
+        worker_running = worker is not None and worker.is_alive()
     if state.get("aborted", False):
-        return set()
+        # After a failure, chapters already sent keep translating and will save,
+        # so they stay busy until the worker has finished them.
+        busy_statuses = {"translating"} if worker_running else set()
+    else:
+        busy_statuses = {"pending", "translating"}
     return {
         item["filename"]
         for item in state["items"]
-        if item["mode"] != "name" and item["status"] in {"pending", "translating"}
+        if item["mode"] != "name" and item["status"] in busy_statuses
     }
 
 
@@ -277,43 +295,235 @@ def _start_worker(novel: str) -> None:
         raise
 
 
+def _glossary_ready_signal() -> tuple[
+    Event, list[list[dict[str, Any]]], Callable[[list[dict[str, Any]]], None]
+]:
+    """A per-chapter event set once that chapter's translation glossary is settled."""
+    ready = Event()
+    ready_glossary: list[list[dict[str, Any]]] = []
+
+    def on_glossary_ready(glossary: list[dict[str, Any]]) -> None:
+        ready_glossary.append(glossary)
+        ready.set()
+
+    return ready, ready_glossary, on_glossary_ready
+
+
 def _process_bulk_translation_queue(novel: str, abort_event: Event) -> None:
+    """Run a novel's bulk queue as a pipeline.
+
+    Glossary steps stay strictly sequential, in queue order: chapter N+1's
+    glossary prompt is only built once chapter N's glossary is merged. Each
+    chapter's translation request then keeps running in the background while
+    the next chapter's glossary step starts, so every request is the same as
+    a sequential run.
+
+    translation_concurrency caps the translation requests running at once.
+    One more chapter may run its glossary step ahead and then wait, glossary
+    ready, for a translation slot, so a finished translation is replaced at
+    once and the next glossary step starts. A glossary step also never runs
+    more than translation_concurrency chapters past the oldest unfinished
+    chapter, so a chapter that later fails has few glossary steps ahead of it.
+    """
     pending_existing_glossary_updates: list[dict[str, Any]] = []
+    in_flight: dict[Future[None], dict[str, str]] = {}
+    stop_dispatch = False
+    translation_slots = Condition()
+    translations_running = 0
+    executor = ThreadPoolExecutor(
+        # Every translation slot plus the chapter running its glossary step ahead.
+        max_workers=MAX_TRANSLATION_CONCURRENCY + 1,
+        thread_name_prefix=f"bulk-translate-{safe_file_stem(novel)}",
+    )
+
+    def still_owner() -> bool:
+        return _bulk_abort_events.get(novel) is abort_event
+
+    def reap(futures: set[Future[None]]) -> None:
+        nonlocal stop_dispatch
+        for future in futures:
+            item = in_flight.pop(future)
+            exc = future.exception()
+            with _bulk_lock:
+                if not still_owner():
+                    stop_dispatch = True
+                    continue
+                state = load_bulk_state(novel)
+                for state_item in state["items"]:
+                    if state_item["filename"] != item["filename"]:
+                        continue
+                    if exc is None:
+                        state_item["status"] = "done"
+                        state_item["message"] = "Saved"
+                    elif (
+                        isinstance(exc, AppError)
+                        and str(exc) == BULK_TRANSLATION_ABORTED_MESSAGE
+                    ):
+                        state_item["status"] = "aborted"
+                        state_item["message"] = "Aborted by user"
+                    else:
+                        state_item["status"] = "failed"
+                        state_item["message"] = str(exc)
+                    break
+                if exc is not None:
+                    state["aborted"] = True
+                    stop_dispatch = True
+                save_bulk_state(novel, state)
+
+    def reap_finished() -> None:
+        reap({future for future in in_flight if future.done()})
+
+    def acquire_translation_slot(blocking: bool = True) -> bool:
+        nonlocal translations_running
+        with translation_slots:
+            while translations_running >= translation_concurrency_for_config(load_config()):
+                if not blocking:
+                    return False
+                if abort_event.is_set():
+                    raise AppError(BULK_TRANSLATION_ABORTED_MESSAGE, 409)
+                # Time out now and then so a changed setting takes effect.
+                translation_slots.wait(0.5)
+            translations_running += 1
+            return True
+
+    def set_item_phase(filename: str, phase: str, message: str) -> None:
+        with _bulk_lock:
+            if not still_owner():
+                return
+            state = load_bulk_state(novel)
+            for item in state["items"]:
+                if item["filename"] == filename and item["status"] == "translating":
+                    item["phase"] = phase
+                    item["message"] = message
+                    save_bulk_state(novel, state)
+                    return
+
+    def release_translation_slot() -> None:
+        nonlocal translations_running
+        with translation_slots:
+            translations_running -= 1
+            translation_slots.notify_all()
+
+    def run_item(
+        item: dict[str, str],
+        rolling_prompt: list[dict[str, Any]] | None,
+        on_glossary_ready: Callable[[list[dict[str, Any]]], None],
+    ) -> None:
+        holds_slot = False
+
+        def take_slot() -> None:
+            nonlocal holds_slot
+            acquire_translation_slot()
+            holds_slot = True
+
+        def glossary_ready_then_wait_for_slot(glossary: list[dict[str, Any]]) -> None:
+            nonlocal holds_slot
+            on_glossary_ready(glossary)
+            # This thread alone writes the chapter's message from here on, so a
+            # slot taken at once never shows as waiting.
+            if not acquire_translation_slot(blocking=False):
+                set_item_phase(
+                    item["filename"], "waiting", "Glossary ready, waiting for a translation slot..."
+                )
+                acquire_translation_slot()
+            holds_slot = True
+            set_item_phase(item["filename"], "translating", "Translating...")
+
+        try:
+            if item["mode"] == "name":
+                take_slot()
+                ensure_translated_novel_name(novel, should_abort=abort_event.is_set)
+                if needs_translated_novel_name(novel):
+                    raise AppError("Translation backend did not return a translated title.")
+                return
+            full = item["mode"] == "full"
+            prompt_kwargs = (
+                {"glossary_prompt_entries": rolling_prompt}
+                if rolling_prompt is not None
+                else {}
+            )
+            translate_chapter(
+                novel,
+                item["filename"],
+                populate_glossary=full,
+                should_abort=abort_event.is_set,
+                defer_existing_glossary_updates=full,
+                deferred_existing_glossary_updates=(
+                    pending_existing_glossary_updates if full else None
+                ),
+                on_glossary_ready=glossary_ready_then_wait_for_slot,
+                **prompt_kwargs,
+            )
+        finally:
+            if holds_slot:
+                release_translation_slot()
+
     try:
         while True:
+            reap_finished()
+            if stop_dispatch or abort_event.is_set():
+                break
+            limit = translation_concurrency_for_config(load_config())
+            window_full = False
             with _bulk_lock:
                 state = load_bulk_state(novel)
                 if abort_event.is_set() or state.get("aborted", False):
-                    state["running"] = False
-                    save_bulk_state(novel, state)
-                    return
-                current = next(
-                    (item for item in state["items"] if item["status"] == "pending"),
-                    None,
+                    break
+                position, current = next(
+                    (
+                        (index, item)
+                        for index, item in enumerate(state["items"])
+                        if item["status"] == "pending"
+                    ),
+                    (-1, None),
                 )
                 if current is None:
                     break
-                for item in state["items"]:
-                    if item["filename"] == current["filename"]:
-                        item["status"] = "translating"
-                        if current["mode"] == "name":
-                            item["message"] = "Translating novel title..."
-                        elif current["mode"] == "full":
-                            item["message"] = "Populating glossary and translating..."
-                        else:
-                            item["message"] = "Translating with current glossary..."
-                        break
-                save_bulk_state(novel, state)
+                # Chapters in flight are the translation slots plus one chapter
+                # ahead, and the next chapter may start at most limit places
+                # after the oldest unfinished one.
+                in_flight_names = {item["filename"] for item in in_flight.values()}
+                oldest = min(
+                    (
+                        index
+                        for index, item in enumerate(state["items"])
+                        if item["filename"] in in_flight_names
+                    ),
+                    default=position,
+                )
+                window_full = position - oldest > limit or len(in_flight) > limit
+                if not window_full:
+                    for item in state["items"]:
+                        if item["filename"] == current["filename"]:
+                            item["status"] = "translating"
+                            if current["mode"] == "name":
+                                item["phase"] = "translating"
+                                item["message"] = "Translating novel title..."
+                            elif current["mode"] == "full":
+                                item["phase"] = "glossary"
+                                item["message"] = "Populating glossary and translating..."
+                            else:
+                                item["phase"] = "translating"
+                                item["message"] = "Translating with current glossary..."
+                            break
+                    save_bulk_state(novel, state)
+            if window_full:
+                done, _ = wait(set(in_flight), return_when=FIRST_COMPLETED)
+                reap(done)
+                continue
+
+            rolling_state = None
+            rolling_prompt = None
+            glossary_before: list[dict[str, Any]] = []
+            chapter_text = ""
+            uses_rolling = (
+                current["mode"] == "full"
+                and load_config().get("glossary_strategy", "full") == "rolling"
+            )
+            ready, ready_glossary, on_glossary_ready = _glossary_ready_signal()
 
             try:
-                rolling_state = None
-                rolling_prompt = None
-                glossary_before: list[dict[str, Any]] = []
-                chapter_text = ""
-                if (
-                    current["mode"] == "full"
-                    and load_config().get("glossary_strategy", "full") == "rolling"
-                ):
+                if uses_rolling:
                     saved_rolling_state = normalize_rolling_glossary_state(
                         state.get("rolling_glossary")
                     )
@@ -340,67 +550,39 @@ def _process_bulk_translation_queue(novel: str, abort_event: Event) -> None:
                         prepared_state = load_bulk_state(novel)
                         prepared_state["rolling_glossary"] = rolling_state
                         save_bulk_state(novel, prepared_state)
-                if current["mode"] == "name":
-                    ensure_translated_novel_name(novel, should_abort=abort_event.is_set)
-                    if needs_translated_novel_name(novel):
-                        raise AppError("Translation backend did not return a translated title.")
-                else:
-                    prompt_kwargs = (
-                        {"glossary_prompt_entries": rolling_prompt}
-                        if rolling_prompt is not None
-                        else {}
-                    )
-                    translate_chapter(
-                        novel,
-                        current["filename"],
-                        populate_glossary=current["mode"] == "full",
-                        should_abort=abort_event.is_set,
-                        defer_existing_glossary_updates=current["mode"] == "full",
-                        deferred_existing_glossary_updates=(
-                            pending_existing_glossary_updates if current["mode"] == "full" else None
-                        ),
-                        **prompt_kwargs,
-                    )
-                    if rolling_state is not None:
-                        rolling_state = finish_rolling_glossary_chapter(
-                            rolling_state,
-                            chapter_text,
-                            glossary_before,
-                            load_glossary(novel),
-                        )
+                future = executor.submit(run_item, current, rolling_prompt, on_glossary_ready)
             except Exception as exc:
-                with _bulk_lock:
-                    if _bulk_abort_events.get(novel) is not abort_event:
-                        return
-                    state = load_bulk_state(novel)
-                    for item in state["items"]:
-                        if item["filename"] == current["filename"]:
-                            if isinstance(exc, AppError) and str(exc) == BULK_TRANSLATION_ABORTED_MESSAGE:
-                                item["status"] = "aborted"
-                                item["message"] = "Aborted by user"
-                            else:
-                                item["status"] = "failed"
-                                item["message"] = str(exc)
-                            break
-                    state["aborted"] = True
-                    save_bulk_state(novel, state)
-                return
+                future = Future()
+                future.set_exception(exc)
+            future.add_done_callback(lambda _future, ready=ready: ready.set())
+            in_flight[future] = current
 
+            # Hold the next glossary step until this chapter's glossary is settled.
+            ready.wait()
+            if future.done() and future.exception() is not None:
+                continue
             with _bulk_lock:
-                if _bulk_abort_events.get(novel) is not abort_event:
-                    return
+                if not still_owner():
+                    break
                 state = load_bulk_state(novel)
                 if rolling_state is not None:
-                    state["rolling_glossary"] = rolling_state
+                    glossary_after = (
+                        ready_glossary[0] if ready_glossary else load_glossary(novel)
+                    )
+                    state["rolling_glossary"] = finish_rolling_glossary_chapter(
+                        rolling_state, chapter_text, glossary_before, glossary_after
+                    )
                 elif current["mode"] == "full":
                     state.pop("rolling_glossary", None)
-                for item in state["items"]:
-                    if item["filename"] == current["filename"]:
-                        item["status"] = "done"
-                        item["message"] = "Saved"
-                        break
                 save_bulk_state(novel, state)
+
+        while in_flight:
+            done, _ = wait(set(in_flight), return_when=FIRST_COMPLETED)
+            reap(done)
     finally:
+        if in_flight:
+            wait(set(in_flight))
+        executor.shutdown(wait=True)
         with _bulk_lock:
             flush_pending_glossary_updates(novel, pending_existing_glossary_updates)
             if _bulk_workers.get(novel) is current_thread():

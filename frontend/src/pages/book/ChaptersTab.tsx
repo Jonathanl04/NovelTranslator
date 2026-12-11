@@ -1,7 +1,7 @@
 import { memo, useCallback, useContext, useDeferredValue, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useNavigate } from "react-router-dom";
-import { Ban, Check, CircleAlert, ListChecks, Loader2, Search, Trash2, WandSparkles } from "lucide-react";
+import { Ban, Check, CircleAlert, Clock, ListChecks, Loader2, Search, Trash2, WandSparkles } from "lucide-react";
 import { EmptyState, PageSpinner } from "@/components/Page";
 import { Button } from "@/components/ui/button";
 import { chapterNumber, formatInteger, getReadingProgress, readPath } from "@/appUtils";
@@ -141,7 +141,9 @@ export function ChaptersTab() {
             </span>
             <span className="text-muted-foreground">
               {[
-                counts.translating ? `${counts.translating} active` : "",
+                counts.sending ? `${counts.sending} translating` : "",
+                counts.glossaryStep ? `${counts.glossaryStep} in glossary step` : "",
+                counts.waiting ? `${counts.waiting} waiting` : "",
                 counts.pending ? `${counts.pending} queued` : "",
                 counts.failed ? `${counts.failed} failed` : "",
                 counts.aborted ? `${counts.aborted} aborted` : "",
@@ -249,14 +251,24 @@ const ChapterRow = memo(function ChapterRow({
           )}
         </span>
         {isLastRead && <span className="hidden shrink-0 text-[11px] text-muted-foreground sm:inline">Last read</span>}
-        <BulkBadge status={item?.status} translated={chapter.translated} />
+        <BulkBadge status={item?.status} phase={item?.phase} translated={chapter.translated} />
       </button>
     </div>
   );
 });
 
-function BulkBadge({ status, translated }: { status?: BulkItem["status"]; translated: boolean }) {
+function BulkBadge({ status, phase, translated }: { status?: BulkItem["status"]; phase?: BulkItem["phase"]; translated: boolean }) {
   const base = "inline-flex w-[5.5rem] shrink-0 items-center justify-end gap-1.5 text-xs";
+  if (status === "translating" && phase === "waiting") {
+    return (
+      <span className={cn(base, "text-muted-foreground")} title="Glossary ready, waiting for a translation slot">
+        <Clock className="size-3" />Waiting
+      </span>
+    );
+  }
+  if (status === "translating" && phase === "glossary") {
+    return <span className={cn(base, "text-foreground")}><Loader2 className="size-3 animate-spin" />Glossary</span>;
+  }
   if (status === "translating") {
     return <span className={cn(base, "text-foreground")}><Loader2 className="size-3 animate-spin" />Translating</span>;
   }

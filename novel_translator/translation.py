@@ -1,5 +1,6 @@
 import json
 import threading
+import time
 import uuid
 from typing import Any, Callable
 
@@ -42,6 +43,7 @@ from .translation_responses import (
 )
 state_lock = threading.Lock()
 TRANSLATION_JSON_RETRIES = 2
+RATE_LIMIT_RETRY_DELAY_SECONDS = 15
 
 def configured_api_call(
     call_api: Any,
@@ -134,14 +136,35 @@ def is_retryable_translation_request_error(error: AppError) -> bool:
 
 
 def is_retryable_service_unavailable(message: str) -> bool:
+    return is_http_error(message, 503) or is_rate_limited(message)
+
+
+def is_rate_limited(message: str) -> bool:
+    return is_http_error(message, 429)
+
+
+def is_http_error(message: str, status: int) -> bool:
     prefixes = (
-        "OpenRouter request failed: HTTP 503",
-        "Codex request failed: HTTP 503",
+        f"OpenRouter request failed: HTTP {status}",
+        f"Codex request failed: HTTP {status}",
     )
     return any(
         message == prefix or message.startswith(f"{prefix} ")
         for prefix in prefixes
     )
+
+
+def wait_before_retry(
+    error: AppError, retry_index: int, should_abort: Callable[[], bool] | None
+) -> None:
+    """Back off after HTTP 429 so concurrent bulk requests do not hammer the limit."""
+    if not is_rate_limited(str(error)):
+        return
+    deadline = time.monotonic() + RATE_LIMIT_RETRY_DELAY_SECONDS * (retry_index + 1)
+    while time.monotonic() < deadline:
+        if should_abort and should_abort():
+            raise AppError("Bulk translation aborted.", 409)
+        time.sleep(min(0.5, max(0.0, deadline - time.monotonic())))
 
 
 @novel_work
@@ -241,7 +264,15 @@ def translate_chapter(
     defer_existing_glossary_updates: bool = False,
     deferred_existing_glossary_updates: list[dict[str, Any]] | None = None,
     glossary_prompt_entries: list[dict[str, Any]] | None = None,
+    on_glossary_ready: Callable[[list[dict[str, Any]]], None] | None = None,
 ) -> dict[str, Any]:
+    """Translate one chapter.
+
+    on_glossary_ready receives the glossary this chapter's translation prompt is
+    built from, as soon as it is settled and before the translation request.
+    Bulk translation uses it to start the next chapter's glossary step while
+    this chapter is still translating, without changing either request.
+    """
     config = load_config()
     api_key = config["openrouter_api_key"]
     require_workload_backend(config, "translation")
@@ -263,6 +294,8 @@ def translate_chapter(
         else load_glossary(novel)
     )
     messages = build_messages(title, body, glossary)
+    if on_glossary_ready is not None:
+        on_glossary_ready(glossary)
     retry_messages = messages
     try:
         for retry_index in range(TRANSLATION_JSON_RETRIES + 1):
@@ -285,6 +318,7 @@ def translate_chapter(
             except AppError as exc:
                 if not is_retryable_translation_request_error(exc) or retry_index == TRANSLATION_JSON_RETRIES:
                     raise
+                wait_before_retry(exc, retry_index, should_abort)
                 continue
             try:
                 parsed = parse_translation_response(api_response, body)

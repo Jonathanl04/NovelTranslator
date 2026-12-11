@@ -384,6 +384,7 @@ class Handler(BaseHTTPRequestHandler):
                 "glossary_model": saved["glossary_model"],
                 "glossary_provider": saved["glossary_provider"],
                 "glossary_strategy": saved["glossary_strategy"],
+                "translation_concurrency": saved["translation_concurrency"],
                 "added_models": saved["added_models"],
             }
         )

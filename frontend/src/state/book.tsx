@@ -25,7 +25,17 @@ import { useOnServerChange } from "@/state/revision";
 import { useStatus } from "@/state/status";
 import type { BulkItem, BulkMode, Chapter, GlossaryEntry, NovelMetadata } from "@/types";
 
-export type BulkCounts = { done: number; failed: number; aborted: number; pending: number; translating: number };
+export type BulkCounts = {
+  done: number;
+  failed: number;
+  aborted: number;
+  pending: number;
+  /** All chapters in progress; the three below split it by phase. */
+  translating: number;
+  glossaryStep: number;
+  waiting: number;
+  sending: number;
+};
 
 type BookState = {
   novel: string;
@@ -173,8 +183,14 @@ export function BookProvider({ novel, children }: { novel: string; children: Rea
 
   const busy = bulk.manualBusy || bulk.running;
   const counts = useMemo<BulkCounts>(() => {
-    const next = { done: 0, failed: 0, aborted: 0, pending: 0, translating: 0 };
-    for (const item of bulk.items) next[item.status] += 1;
+    const next = { done: 0, failed: 0, aborted: 0, pending: 0, translating: 0, glossaryStep: 0, waiting: 0, sending: 0 };
+    for (const item of bulk.items) {
+      next[item.status] += 1;
+      if (item.status !== "translating") continue;
+      if (item.phase === "glossary") next.glossaryStep += 1;
+      else if (item.phase === "waiting") next.waiting += 1;
+      else next.sending += 1;
+    }
     return next;
   }, [bulk.items]);
   const queueActive = !bulk.aborted && (bulk.running || counts.pending + counts.translating > 0);

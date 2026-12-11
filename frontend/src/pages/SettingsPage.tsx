@@ -260,6 +260,12 @@ export function SettingsPage({
     await onSaveConfig(patch);
   }
 
+  async function selectTranslationConcurrency(value: number) {
+    const patch: Partial<Config> = { translation_concurrency: value };
+    onConfigChange(patch);
+    await onSaveConfig(patch);
+  }
+
   function removeAddedModel(index: number) {
     const added_models = config.added_models.filter((_, itemIndex) => itemIndex !== index);
     onConfigChange({ added_models });
@@ -484,6 +490,28 @@ export function SettingsPage({
             <p className="text-xs text-muted-foreground">
               Recent mode freezes terms seen in the previous 100 chapters, applies banked updates
               and rebuilds every 50 translated chapters, and appends exact returning terms.
+            </p>
+          </section>
+          <section className="grid gap-1.5 rounded-md border p-3">
+            <Label htmlFor="translation-concurrency-settings">Concurrent requests</Label>
+            <Select
+              value={String(config.translation_concurrency)}
+              onValueChange={(value) => selectTranslationConcurrency(Number(value))}
+            >
+              <SelectTrigger id="translation-concurrency-settings" className="w-full bg-background">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {[1, 2, 3, 4, 5, 6, 7, 8].map((value) => (
+                  <SelectItem key={value} value={String(value)}>
+                    {value === 4 ? "4 (default)" : String(value)}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <p className="text-xs text-muted-foreground">
+              Bulk translation runs glossary steps in chapter order and translates up to this many
+              chapters at once.
             </p>
           </section>
           {config.added_models.length > 0 ? (
