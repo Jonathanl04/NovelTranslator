@@ -124,6 +124,15 @@
   }
   body {
     @apply bg-background text-foreground;
+    /* Break long URLs or unbroken runs only when they would overflow. */
+    overflow-wrap: break-word;
+  }
+  /* A grid with no explicit columns gets one implicit `auto` column, which
+     grows to its widest content: a long truncated title or URL then widens
+     the whole page on phones. Default to one column that can shrink.
+     :where() keeps this at zero specificity so grid-cols-* still wins. */
+  :where(.grid) {
+    grid-template-columns: minmax(0, 1fr);
   }
   input[type="number"] {
     -moz-appearance: textfield;
