@@ -25,6 +25,7 @@ import type {
 } from "@/types";
 import { Page } from "@/components/Page";
 import { useSettings } from "@/hooks/useSettings";
+import { useOnServerChange } from "@/state/revision";
 import { useStatus } from "@/state/status";
 import { formatUsd, UsageSummary } from "./shared";
 
@@ -81,6 +82,16 @@ export function SettingsPage({
   useEffect(() => {
     void loadCodexState();
   }, []);
+
+  // Codex limits drop as translations run. The server caches them, so ask for
+  // fresh numbers at most once a minute, and only when something changed.
+  useOnServerChange(() => {
+    void loadCodexState();
+    const fetchedAt = codexUsage?.fetched_at ?? 0;
+    if (codexAuth?.signed_in && !codexBusy && Date.now() / 1000 - fetchedAt > 60) {
+      api.codexRemainingUsage(true).then(setCodexUsage).catch(() => undefined);
+    }
+  });
 
   useEffect(() => {
     if (codexAuth?.status !== "pending") return;

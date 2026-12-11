@@ -59,6 +59,7 @@ async function requestWithRetry<T>(path: string, attempts = 3): Promise<T> {
 }
 
 export const api = {
+  revision: () => request<{ revision: number }>("/api/revision"),
   config: () => request<Config>("/api/config"),
   usage: () => request<Usage>("/api/usage"),
   resetUsage: () => request<Usage>("/api/usage", { method: "POST" }),

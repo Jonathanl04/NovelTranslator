@@ -4,6 +4,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
+from . import revision
 from .errors import AppError
 
 
@@ -34,6 +35,7 @@ def write_json(path: Path, data: Any) -> None:
             handle.flush()
             os.fsync(handle.fileno())
         os.replace(temp_name, path)
+        revision.bump()
     finally:
         if temp_name:
             temp_path = Path(temp_name)

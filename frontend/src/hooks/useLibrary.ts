@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "@/api";
 import type { NovelMetadata, QidianAuthState, ScrapeState } from "@/types";
+import { useOnServerChange } from "@/state/revision";
 import { clearReadingProgress, errorMessage, forgetRecentBook, getRecentBooks, pushRecentBook } from "@/appUtils";
 
 const SOURCE_LANGUAGE_TITLE_RE = /[㐀-鿿가-힯]/u;
@@ -33,8 +34,10 @@ export function useLibrary(onStatus: (message: string, isError?: boolean) => voi
   const dismissLoadError = useCallback(() => setLoadError(""), []);
 
   const applyLibrary = useCallback((library: { novels: string[]; metadata: Record<string, NovelMetadata> }) => {
-    setNovels(library.novels);
-    setMetadataByName(library.metadata);
+    // Background reloads usually return the same data; keep the old objects
+    // so nothing re-renders for nothing.
+    setNovels((current) => (JSON.stringify(current) === JSON.stringify(library.novels) ? current : library.novels));
+    setMetadataByName((current) => (JSON.stringify(current) === JSON.stringify(library.metadata) ? current : library.metadata));
     setLoaded(true);
   }, []);
 
@@ -101,6 +104,12 @@ export function useLibrary(onStatus: (message: string, isError?: boolean) => voi
       if (timer !== null) window.clearTimeout(timer);
     };
   }, [applyLibrary, pendingTitleSignature]);
+
+  // Pick up books, chapters and downloads changed outside this tab.
+  useOnServerChange(() => {
+    refresh().catch(() => undefined);
+    if (!scrapeState.running) api.scrapeState().then(setScrapeState).catch(() => undefined);
+  });
 
   useEffect(() => {
     if (!scrapeState.running) return;

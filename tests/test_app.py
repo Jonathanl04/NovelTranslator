@@ -836,6 +836,46 @@ class TranslatorAppTests(unittest.TestCase):
         self.assertEqual(usage["by_model"]["custom/model"]["cost_usd"], 1.5)
         self.assertEqual(usage["total"]["cost_usd"], 1.5)
 
+    def test_unchanged_get_json_is_not_sent_again(self) -> None:
+        import urllib.request
+        from http.server import ThreadingHTTPServer
+
+        with tempfile.TemporaryDirectory() as directory, patch.object(settings, "OUTPUT_ROOT", Path(directory)):
+            server = ThreadingHTTPServer(("127.0.0.1", 0), app.Handler)
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            self.addCleanup(server.server_close)
+            self.addCleanup(server.shutdown)
+            url = f"http://127.0.0.1:{server.server_address[1]}/api/novels"
+
+            with urllib.request.urlopen(url) as response:
+                etag = response.headers["ETag"]
+                self.assertEqual(response.headers["Cache-Control"], "no-cache")
+                self.assertTrue(response.read())
+            self.assertTrue(etag)
+
+            request = urllib.request.Request(url, headers={"If-None-Match": etag})
+            with self.assertRaises(HTTPError) as caught:
+                urllib.request.urlopen(request)
+            self.assertEqual(caught.exception.code, 304)
+            self.assertEqual(caught.exception.read(), b"")
+
+            (Path(directory) / "Book" / "source").mkdir(parents=True)
+            with urllib.request.urlopen(request) as response:
+                self.assertNotEqual(response.headers["ETag"], etag)
+
+    def test_revision_moves_when_data_changes(self) -> None:
+        from novel_translator import revision
+        from novel_translator.json_store import write_json
+
+        start = revision.current()
+        app.record_llm_usage("test-model", {"usage": {"prompt_tokens": 1}})
+        self.addCleanup(app.reset_usage)
+        after_usage = revision.current()
+        self.assertGreater(after_usage, start)
+        with tempfile.TemporaryDirectory() as directory:
+            write_json(Path(directory) / "state.json", {"ok": True})
+        self.assertGreater(revision.current(), after_usage)
+
     def test_usage_estimates_codex_cost_from_openrouter_catalog(self) -> None:
         app.reset_usage()
         self.addCleanup(app.reset_usage)

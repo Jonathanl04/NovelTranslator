@@ -122,6 +122,17 @@ export function useBulkTranslation({
     return () => { active = false; window.clearInterval(interval); };
   }, [applyState, currentRequest, novel, onStatus, refresh, running]);
 
+  /** Applies the server's queue state if it changed, e.g. a run started in another tab. */
+  const sync = useCallback(async () => {
+    if (!novel) return;
+    const isCurrent = currentRequest();
+    const state = await api.bulkTranslation(novel);
+    if (!isCurrent() || JSON.stringify(state) === previousJson.current) return;
+    const previousState = previous.current;
+    applyState(state);
+    await refresh(state, previousState, isCurrent);
+  }, [applyState, currentRequest, novel, refresh]);
+
   const start = useCallback(async (queue: BulkItem[]) => {
     if (!novel || running || manualBusy) return;
     const isCurrent = currentRequest();
@@ -167,7 +178,7 @@ export function useBulkTranslation({
   }, []);
 
   return useMemo(
-    () => ({ aborted, abort, clear, items, load, manualBusy, running, selection, setSelection, start }),
-    [aborted, abort, clear, items, load, manualBusy, running, selection, start]
+    () => ({ aborted, abort, clear, items, load, manualBusy, running, selection, setSelection, start, sync }),
+    [aborted, abort, clear, items, load, manualBusy, running, selection, start, sync]
   );
 }

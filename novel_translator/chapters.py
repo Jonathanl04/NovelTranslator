@@ -8,6 +8,7 @@ from scraper.library import chapter_offset_of, source_history
 
 from . import settings
 from .errors import AppError
+from . import revision
 from .json_store import read_json, write_json
 from .novel_activity import novel_deletion
 from .source_language import contains_source_language_text
@@ -399,6 +400,7 @@ def write_translation(novel: str, filename: str, title: str, body: str) -> Path:
         _update_chapter_index_translation(
             novel, filename, title, target, previous_translated_mtime
         )
+    revision.bump()
     return target
 
 

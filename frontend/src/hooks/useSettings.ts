@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "@/api";
+import { useOnServerChange } from "@/state/revision";
 import type { Config, Usage } from "@/types";
 import { emptyUsageBucket } from "@/pages/shared";
 
@@ -33,6 +34,8 @@ export function useSettings(onStatus: (message: string, isError?: boolean) => vo
   const [usage, setUsage] = useState<Usage>(emptyUsage);
   const requestVersion = useRef(0);
   const configRef = useRef(config);
+  // The config as the server last sent it, to tell local edits from stale data.
+  const serverConfigJson = useRef(JSON.stringify(config));
   const saveQueue = useRef<Promise<void>>(Promise.resolve());
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState("");
@@ -45,6 +48,7 @@ export function useSettings(onStatus: (message: string, isError?: boolean) => vo
         if (!active) return;
         if (requestVersion.current === 0) {
           configRef.current = nextConfig;
+          serverConfigJson.current = JSON.stringify(nextConfig);
           setConfig(nextConfig);
         }
         setUsage(nextUsage);
@@ -52,6 +56,19 @@ export function useSettings(onStatus: (message: string, isError?: boolean) => vo
       .catch((error) => onStatus(errorMessage(error), true));
     return () => { active = false; };
   }, [loadVersion, onStatus]);
+
+  // Token usage grows while translations run; keep the totals current.
+  // Settings changed in another tab apply here too, unless edits are pending.
+  useOnServerChange(() => {
+    api.usage().then(setUsage).catch(() => undefined);
+    if (saving) return;
+    api.config().then((nextConfig) => {
+      if (saving || JSON.stringify(configRef.current) !== serverConfigJson.current) return;
+      configRef.current = nextConfig;
+      serverConfigJson.current = JSON.stringify(nextConfig);
+      setConfig(nextConfig);
+    }).catch(() => undefined);
+  });
 
   const save = useCallback(async (patch: Partial<Config> = {}) => {
     const version = ++requestVersion.current;
@@ -83,6 +100,7 @@ export function useSettings(onStatus: (message: string, isError?: boolean) => vo
         });
         if (version !== requestVersion.current) return;
         configRef.current = saved;
+        serverConfigJson.current = JSON.stringify(saved);
         setConfig(saved);
         if (saveApiKey) setOpenrouterApiKey((currentKey) => currentKey === openrouterApiKey ? "" : currentKey);
         onStatus("Settings saved.");

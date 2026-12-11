@@ -2,6 +2,8 @@ import threading
 from copy import deepcopy
 from typing import Any
 
+from . import revision
+
 
 _empty_usage = {
     "prompt_cache_hit_tokens": 0,
@@ -48,6 +50,7 @@ def record_llm_usage(model: str, response: dict[str, Any]) -> None:
         bucket["reasoning_tokens"] += reasoning_tokens
         bucket["total_tokens"] += total_tokens
         bucket["cost_usd"] += cost
+    revision.bump()
 
 
 def current_usage() -> dict[str, Any]:
@@ -65,6 +68,7 @@ def current_usage() -> dict[str, Any]:
 def reset_usage() -> dict[str, Any]:
     with _usage_lock:
         _usage.clear()
+    revision.bump()
     return current_usage()
 
 

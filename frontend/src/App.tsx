@@ -14,6 +14,7 @@ import { ReaderPage } from "@/pages/ReaderPage";
 import { BookProvider } from "@/state/book";
 import { LibraryProvider, useLibraryContext } from "@/state/library";
 import { OpenNavContext } from "@/state/nav";
+import { RevisionProvider } from "@/state/revision";
 import { StatusProvider } from "@/state/status";
 
 const SettingsScreen = lazy(() => import("@/pages/SettingsPage").then((module) => ({ default: module.SettingsScreen })));
@@ -23,6 +24,7 @@ const SIDEBAR_STORAGE_KEY = "novel-translator:sidebar-collapsed";
 export function App() {
   return (
     <StatusProvider>
+      <RevisionProvider>
       <LibraryProvider>
         <Routes>
           <Route element={<Shell />}>
@@ -38,6 +40,7 @@ export function App() {
           </Route>
         </Routes>
       </LibraryProvider>
+      </RevisionProvider>
     </StatusProvider>
   );
 }

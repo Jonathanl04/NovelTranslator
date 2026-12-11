@@ -21,6 +21,7 @@ import {
 } from "@/appUtils";
 import { useBulkTranslation } from "@/hooks/useBulkTranslation";
 import { useLibraryContext } from "@/state/library";
+import { useOnServerChange } from "@/state/revision";
 import { useStatus } from "@/state/status";
 import type { BulkItem, BulkMode, Chapter, GlossaryEntry, NovelMetadata } from "@/types";
 
@@ -63,7 +64,17 @@ export function BookProvider({ novel, children }: { novel: string; children: Rea
   const [chapters, setChapters] = useState<Chapter[]>([]);
   const [chaptersLoaded, setChaptersLoaded] = useState(false);
   const [loadError, setLoadError] = useState("");
-  const [glossary, setGlossary] = useState<GlossaryEntry[]>([]);
+  const [glossary, setGlossaryState] = useState<GlossaryEntry[]>([]);
+  // The glossary as the server last sent it; differing means unsaved edits.
+  const serverGlossaryJson = useRef("[]");
+  const glossaryRef = useRef(glossary);
+  glossaryRef.current = glossary;
+  const setGlossary = setGlossaryState;
+  const applyServerGlossary = useCallback((next: GlossaryEntry[]) => {
+    serverGlossaryJson.current = JSON.stringify(next);
+    setGlossaryState(next);
+  }, []);
+  const glossaryDirty = () => JSON.stringify(glossaryRef.current) !== serverGlossaryJson.current;
   const bookLoadId = useRef(0);
   const [exportProgress, setExportProgress] = useState<number | null>(null);
   const exportingRef = useRef(false);
@@ -73,8 +84,9 @@ export function BookProvider({ novel, children }: { novel: string; children: Rea
   const refreshGlossary = useCallback(async (isCurrent: () => boolean) => {
     if (!novelRef.current) return;
     const nextGlossary = await api.glossary(novelRef.current);
-    if (isCurrent()) setGlossary(nextGlossary);
-  }, []);
+    // Don't overwrite entries the user is still editing.
+    if (isCurrent() && !glossaryDirty()) applyServerGlossary(nextGlossary);
+  }, [applyServerGlossary]);
   const refreshMetadata = useCallback(async (isCurrent: () => boolean) => {
     if (novelRef.current && isCurrent()) await loadMetadata(novelRef.current);
   }, [loadMetadata]);
@@ -95,7 +107,7 @@ export function BookProvider({ novel, children }: { novel: string; children: Rea
       setChapters([]);
       setChaptersLoaded(false);
       setLoadError("");
-      setGlossary([]);
+      applyServerGlossary([]);
       clearBulk();
       if (!nextNovel) {
         setChaptersLoaded(true);
@@ -104,7 +116,7 @@ export function BookProvider({ novel, children }: { novel: string; children: Rea
 
       api.glossary(nextNovel)
         .then((nextGlossary) => {
-          if (isCurrent()) setGlossary(nextGlossary);
+          if (isCurrent()) applyServerGlossary(nextGlossary);
         })
         .catch(() => undefined);
       loadBulkState(nextNovel, isCurrent).catch((caught) => {
@@ -122,7 +134,7 @@ export function BookProvider({ novel, children }: { novel: string; children: Rea
         if (isCurrent()) setChaptersLoaded(true);
       }
     },
-    [clearBulk, loadBulkState, loadMetadata, showStatus]
+    [applyServerGlossary, clearBulk, loadBulkState, loadMetadata, showStatus]
   );
 
   useEffect(() => {
@@ -135,8 +147,21 @@ export function BookProvider({ novel, children }: { novel: string; children: Rea
   const reloadChapters = useCallback(async () => {
     if (!novel) return;
     const nextChapters = await api.chapters(novel);
-    if (novelRef.current === novel) setChapters(nextChapters);
+    if (novelRef.current !== novel) return;
+    // Background reloads usually return the same list; keep the old array
+    // so a long chapter table doesn't re-render for nothing.
+    setChapters((current) => (JSON.stringify(current) === JSON.stringify(nextChapters) ? current : nextChapters));
   }, [novel]);
+
+  // Pick up chapters and queue changes made outside this tab. While a run
+  // is going, the bulk poll already reloads chapters as items finish.
+  useOnServerChange(() => {
+    if (!novel || !chaptersLoaded || bulk.manualBusy || bulk.running) return;
+    reloadChapters().catch(() => undefined);
+    bulk.sync().catch(() => undefined);
+    const loadId = bookLoadId.current;
+    refreshGlossary(() => bookLoadId.current === loadId).catch(() => undefined);
+  });
 
   // Show chapters as a download into this book saves them.
   const scrapeTarget = scrapeState.novel || scrapeState.result?.novel || "";
@@ -236,12 +261,12 @@ export function BookProvider({ novel, children }: { novel: string; children: Rea
   const saveGlossary = useCallback(async () => {
     try {
       const saved = await api.saveGlossary(novel, cleanGlossary(glossary));
-      setGlossary(saved);
+      applyServerGlossary(saved);
       showStatus("Glossary saved.");
     } catch (caught) {
       showStatus(errorMessage(caught), true);
     }
-  }, [glossary, novel, showStatus]);
+  }, [applyServerGlossary, glossary, novel, showStatus]);
 
   const exportEpub = useCallback(async () => {
     if (!novel || exportingRef.current) return;

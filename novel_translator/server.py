@@ -18,7 +18,7 @@ from scraper.download_twkan import download_range as download_twkan_range
 from scraper.download_uukanshu import download_range as download_uukanshu_range
 from scraper.library import save_source_url
 
-from . import settings
+from . import revision, settings
 from .bulk_translate import (
     abort_bulk_translation,
     get_bulk_state,
@@ -157,6 +157,10 @@ class Handler(BaseHTTPRequestHandler):
         try:
             self.dispatch(method)
         finally:
+            # Any write may change what open pages show.
+            # Remote-browser input changes no app data and arrives constantly.
+            if method != "GET" and not self.path.startswith("/api/browser/"):
+                revision.bump()
             if not self._body_read:
                 length = int(self.headers.get("Content-Length", "0") or 0)
                 if length:
@@ -170,6 +174,9 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if method == "GET" and not parsed.path.startswith("/api/"):
                 self.serve_frontend(parsed.path)
+                return
+            if method == "GET" and parsed.path == "/api/revision":
+                self.json({"revision": revision.current()})
                 return
             if parsed.path == "/api/config":
                 self.handle_config(method)
@@ -508,6 +515,7 @@ class Handler(BaseHTTPRequestHandler):
                 scrape_state.update(progress)
                 scrape_state["running"] = True
                 scrape_state["error"] = ""
+            revision.bump()
             # Every downloader reports progress before and after each chapter,
             # so a requested cancel takes effect here, once the count is current.
             if scrape_cancel.is_set():
@@ -571,6 +579,8 @@ class Handler(BaseHTTPRequestHandler):
                             "cancelling": False,
                         }
                     )
+            finally:
+                revision.bump()
 
         threading.Thread(target=worker, daemon=True).start()
         with scrape_lock:
@@ -618,6 +628,20 @@ class Handler(BaseHTTPRequestHandler):
 
     def json(self, data: Any, status: int = 200) -> None:
         raw = json.dumps(data, ensure_ascii=False).encode("utf-8")
+        if self.command == "GET" and status == 200:
+            # Pages re-poll lists like chapters and the library whenever
+            # anything changes; let the browser revalidate and skip the body
+            # when this particular response is the same as last time.
+            etag = f'"{hashlib.sha1(raw).hexdigest()}"'
+            if self.headers.get("If-None-Match") == etag:
+                self.send_response(304)
+                self.send_header("ETag", etag)
+                self.send_header("Cache-Control", "no-cache")
+                self.send_header("Vary", "Accept-Encoding")
+                self.end_headers()
+                return
+            self.send_body(raw, "application/json; charset=utf-8", cache_control="no-cache", etag=etag)
+            return
         self.send_body(raw, "application/json; charset=utf-8", status=status)
 
     def accepts_gzip(self) -> bool:
@@ -631,6 +655,7 @@ class Handler(BaseHTTPRequestHandler):
         status: int = 200,
         cache_control: str | None = None,
         gzipped: bytes | None = None,
+        etag: str | None = None,
     ) -> None:
         compress = (
             content_type.startswith(COMPRESSIBLE_TYPES)
@@ -649,6 +674,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Cache-Control", cache_control)
         else:
             self.no_cache_headers()
+        if etag:
+            self.send_header("ETag", etag)
         self.send_header("Content-Length", str(len(raw)))
         self.end_headers()
         self.wfile.write(raw)
