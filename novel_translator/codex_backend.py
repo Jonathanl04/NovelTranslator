@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterator
 
 import requests
+from urllib3.exceptions import ReadTimeoutError
 
 from .activity_log import log_activity
 from .errors import AppError
@@ -22,6 +23,7 @@ CODEX_TIMEOUT_SECONDS = 300
 CODEX_TIMEOUT_MESSAGE = "Codex request timed out."
 CODEX_PREMATURE_RESPONSE_MESSAGE = "Codex request failed: Response ended prematurely"
 CODEX_INCOMPLETE_STREAM_MESSAGE = "Codex response stream ended before completion."
+CODEX_CONNECTION_LOST_MESSAGE = "Codex connection was lost:"
 CODEX_RESPONSES_URL = "https://chatgpt.com/backend-api/codex/responses"
 CODEX_INSTRUCTIONS = "Follow the developer instructions and return only the requested JSON."
 FIXED_CODEX_MODELS: tuple[dict[str, Any], ...] = ()
@@ -95,6 +97,20 @@ def exhausted_window_reset_from_headers(headers: Any, now: float) -> float | Non
         elif after is not None:
             resets.append(now + after)
     return max(resets) if resets else None
+
+
+def codex_network_error(exc: requests.RequestException) -> AppError:
+    """The error for a Codex request that timed out or lost its connection.
+
+    requests reports a read timeout while streaming as a ConnectionError that
+    wraps urllib3's ReadTimeoutError, not as requests.Timeout.
+    """
+    cause = exc.args[0] if exc.args else None
+    if isinstance(exc, requests.Timeout) or isinstance(cause, ReadTimeoutError):
+        return AppError(CODEX_TIMEOUT_MESSAGE, 502)
+    if isinstance(exc, (requests.ConnectionError, requests.exceptions.ChunkedEncodingError)):
+        return AppError(f"{CODEX_CONNECTION_LOST_MESSAGE} {exc}", 502)
+    return AppError(f"Codex request failed: {exc}", 502)
 
 
 def number(value: Any) -> float | None:
@@ -177,10 +193,8 @@ class CodexResponsesAdapter:
                 stream=True,
                 timeout=CODEX_TIMEOUT_SECONDS,
             )
-        except requests.Timeout as exc:
-            raise AppError(CODEX_TIMEOUT_MESSAGE, 502) from exc
         except requests.RequestException as exc:
-            raise AppError(f"Codex request failed: {exc}", 502) from exc
+            raise codex_network_error(exc) from exc
 
         if response.status_code == 429:
             limit_error = usage_limit_error(response)
@@ -191,7 +205,12 @@ class CodexResponsesAdapter:
             raise AppError(
                 f"Codex request failed: HTTP {response.status_code} {detail}", 502
             )
-        return parse_codex_sse(response)
+        try:
+            return parse_codex_sse(response)
+        except requests.RequestException as exc:
+            # The stream is read after the request is sent, so a stall or a
+            # dropped connection while the answer arrives surfaces here.
+            raise codex_network_error(exc) from exc
 
     def _credentials(self) -> tuple[str, str]:
         try:

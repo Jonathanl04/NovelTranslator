@@ -126,6 +126,42 @@ class TranslatorAppTests(unittest.TestCase):
             )
         )
 
+    def test_codex_stream_timeouts_and_dropped_connections_are_retryable(self) -> None:
+        import requests
+        from urllib3.exceptions import ReadTimeoutError
+
+        from novel_translator.codex_backend import CodexResponsesAdapter
+
+        # What requests raises when the server stalls mid-stream.
+        stalled = requests.ConnectionError(
+            ReadTimeoutError(None, None, "Read timed out.")
+        )
+        dropped = requests.exceptions.ChunkedEncodingError("Connection broken")
+        for error in (stalled, dropped):
+
+            class StreamFails:
+                status_code = 200
+
+                def iter_lines(self, decode_unicode=True, error=error):
+                    yield 'data: {"type": "response.created"}'
+                    raise error
+
+            adapter = CodexResponsesAdapter(post=lambda *args, **kwargs: StreamFails())
+            adapter._credentials = lambda: ("token", "account")
+            with self.assertRaises(app.AppError) as caught:
+                adapter.call(SimpleNamespace(account=lambda **kwargs: None), "m", [], {})
+            self.assertTrue(is_retryable_translation_request_error(caught.exception))
+        self.assertEqual(str(caught.exception).split(":")[0], "Codex connection was lost")
+
+        def refused(*args, **kwargs):
+            raise requests.ConnectionError("Connection refused")
+
+        adapter = CodexResponsesAdapter(post=refused)
+        adapter._credentials = lambda: ("token", "account")
+        with self.assertRaises(app.AppError) as caught:
+            adapter.call(SimpleNamespace(account=lambda **kwargs: None), "m", [], {})
+        self.assertTrue(is_retryable_translation_request_error(caught.exception))
+
     def test_codex_model_refresh_preserves_stale_catalog_on_failure(self) -> None:
         model = SimpleNamespace(
             model="gpt-test",

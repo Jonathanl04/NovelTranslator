@@ -7,6 +7,7 @@ from typing import Any, Callable
 from .chapters import source_path, split_chapter, write_translation
 from .config import load_config
 from .codex_backend import (
+    CODEX_CONNECTION_LOST_MESSAGE,
     CODEX_INCOMPLETE_STREAM_MESSAGE,
     CODEX_PREMATURE_RESPONSE_MESSAGE,
     CODEX_TIMEOUT_MESSAGE,
@@ -147,6 +148,7 @@ def is_retryable_translation_request_error(error: AppError) -> bool:
         or CODEX_TIMEOUT_MESSAGE in message
         or CODEX_PREMATURE_RESPONSE_MESSAGE in message
         or CODEX_INCOMPLETE_STREAM_MESSAGE in message
+        or message.startswith(CODEX_CONNECTION_LOST_MESSAGE)
         or is_retryable_service_unavailable(message)
     )
 
