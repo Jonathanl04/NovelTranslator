@@ -169,7 +169,9 @@ npm run dev
 
 Open [http://127.0.0.1:5173](http://127.0.0.1:5173).
 
-Run backend tests and verify the frontend build with:
+Run backend tests and verify the frontend build with the commands below. Tests
+write only to a temporary folder, never to `data/`; each test module starts with
+`import tests` to make sure of that.
 
 ```powershell
 python -m unittest discover -s tests -p "test_*.py"

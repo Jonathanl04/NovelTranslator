@@ -1,3 +1,4 @@
+import tests  # noqa: F401  (first: points data paths at a temp folder)
 import json
 import tempfile
 import unittest
@@ -14,6 +15,25 @@ def read_jsonl(path: Path) -> list[dict]:
     if not path.exists():
         return []
     return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+
+
+class DataIsolationTests(unittest.TestCase):
+    def test_suite_never_points_at_the_real_data_folder(self):
+        real_data = settings.ROOT / "data"
+        for path in (
+            settings.DATA_ROOT,
+            settings.OUTPUT_ROOT,
+            settings.TRANSLATED_ROOT,
+            settings.GLOSSARY_ROOT,
+            settings.CONFIG_PATH,
+            settings.GLOSSARY_PATH,
+            settings.LLM_FAILURE_LOG,
+            settings.ACTIVITY_LOG,
+        ):
+            self.assertFalse(
+                path.resolve().is_relative_to(real_data.resolve()),
+                f"{path} is inside the real data folder; start the test module with `import tests`",
+            )
 
 
 class RotationTests(unittest.TestCase):

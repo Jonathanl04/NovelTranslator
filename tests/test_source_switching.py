@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import tests  # noqa: F401  (first: points data paths at a temp folder)
 import json
 import unittest
 from pathlib import Path

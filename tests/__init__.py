@@ -3,7 +3,12 @@
 novel_translator.settings reads these paths once, at import. Pointing them at a
 throwaway folder here, before any test imports the app, means a test that does
 not patch a path itself (or a worker thread that outlives a failed test) writes
-there instead of into data/ next to the user's library and failure log.
+there instead of into data/ next to the user's library and logs.
+
+`python -m unittest discover -s tests` loads the test modules as top-level
+modules, so it never imports this package on its own. Each test module
+therefore starts with `import tests`, which runs this file however the suite
+is started.
 """
 
 import atexit

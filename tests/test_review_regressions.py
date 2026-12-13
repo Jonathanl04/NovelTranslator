@@ -1,3 +1,4 @@
+import tests  # noqa: F401  (first: points data paths at a temp folder)
 import tempfile
 import threading
 import unittest
