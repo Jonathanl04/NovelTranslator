@@ -460,6 +460,7 @@ def download_range(
                             "total": len(selected),
                             "message": f"Saved chapter {chapter_number}: {title}",
                             "novel": book_name,
+                            "saved_file": file_name,
                         }
                     )
 

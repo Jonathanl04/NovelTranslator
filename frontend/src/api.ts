@@ -9,6 +9,7 @@ import type {
   CodexModels,
   CodexRemainingUsage,
   Config,
+  DownloadTranslateMode,
   GlossaryEntry,
   LibraryMetadata,
   NovelMetadata,
@@ -103,7 +104,14 @@ export const api = {
     request<{ deleted: string }>(`/api/novel?novel=${encodeURIComponent(novel)}`, { method: "DELETE" }),
   chapters: (novel: string) =>
     request<Chapter[]>(`/api/chapters?novel=${encodeURIComponent(novel)}`),
-  scrape: (payload: { url: string; start: number; end: number; novel?: string; chapter_offset?: number }) =>
+  scrape: (payload: {
+    url: string;
+    start: number;
+    end: number;
+    novel?: string;
+    chapter_offset?: number;
+    translate_mode?: DownloadTranslateMode;
+  }) =>
     request<ScrapeState>("/api/scrape", {
       method: "POST",
       body: JSON.stringify(payload),

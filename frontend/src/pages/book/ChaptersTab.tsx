@@ -155,6 +155,7 @@ export function ChaptersTab() {
                 counts.pending ? `${counts.pending} queued` : "",
                 counts.failed ? `${counts.failed} failed` : "",
                 counts.aborted ? `${counts.aborted} aborted` : "",
+                queueActive && bulk.following ? "more chapters on the way from the download" : "",
               ].filter(Boolean).join(" · ")}
             </span>
             {queueActive && (

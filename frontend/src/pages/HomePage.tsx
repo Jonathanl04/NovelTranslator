@@ -2,6 +2,7 @@ import { useMemo, useState, type FormEvent } from "react";
 import { Link } from "react-router-dom";
 import { ArrowUp, Loader2 } from "lucide-react";
 import { BookCover } from "@/components/BookCover";
+import { DownloadTranslateToggle, useDownloadTranslateMode } from "@/components/DownloadTranslateToggle";
 import { Page, ProgressBar } from "@/components/Page";
 import { QidianLoginPanel } from "@/components/QidianLoginPanel";
 import { ScrapeProgress } from "@/components/ScrapeProgress";
@@ -27,6 +28,7 @@ export function HomePage() {
   const [url, setUrl] = useState("");
   const [start, setStart] = useState("1");
   const [end, setEnd] = useState("30");
+  const [translateMode, setTranslateMode] = useDownloadTranslateMode();
   const trimmedUrl = url.trim();
   const supported = isSupportedSource(trimmedUrl);
   const busy = library.scrapeState.running;
@@ -69,6 +71,7 @@ export function HomePage() {
       end: endNumber,
       novel: matchedBook?.name,
       chapter_offset: matchedBook?.chapter_offset,
+      translate_mode: translateMode,
     });
   }
 
@@ -111,6 +114,7 @@ export function HomePage() {
             <span>–</span>
             <RangeInput label="Last chapter" value={end} onChange={setEnd} />
           </div>
+          <DownloadTranslateToggle mode={translateMode} onChange={setTranslateMode} disabled={busy} />
           {trimmedUrl && !supported && (
             <span className="text-xs text-destructive">Unsupported site</span>
           )}
@@ -118,8 +122,8 @@ export function HomePage() {
             type="submit"
             disabled={!canSubmit}
             className="ml-auto grid size-8 place-items-center rounded-full bg-primary text-primary-foreground transition-opacity disabled:opacity-30"
-            aria-label="Download chapters"
-            title="Download chapters"
+            aria-label={translateMode ? "Download and translate chapters" : "Download chapters"}
+            title={translateMode ? "Download and translate chapters" : "Download chapters"}
           >
             {busy ? <Loader2 className="size-4 animate-spin" /> : <ArrowUp className="size-4" />}
           </button>

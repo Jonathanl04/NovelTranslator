@@ -21,11 +21,15 @@ from scraper.library import save_source_url
 from . import revision, settings
 from .bulk_translate import (
     abort_bulk_translation,
+    append_bulk_feed_item,
+    begin_bulk_feed,
+    end_bulk_feed,
     get_bulk_state,
     public_bulk_state,
     start_bulk_translation,
 )
 from .chapters import (
+    chapter_label,
     cover_path,
     delete_chapters,
     delete_novel,
@@ -78,6 +82,8 @@ scrape_state: dict[str, Any] = {
     "result": None,
     "error": "",
     "cancelling": False,
+    "translate_mode": "",
+    "translate_queued": 0,
 }
 
 
@@ -493,6 +499,12 @@ class Handler(BaseHTTPRequestHandler):
         if start + chapter_offset < 1:
             raise AppError("Chapter offset would number chapters below 1.")
         downloader = downloader_for_url(url)
+        # Optionally translate each chapter as soon as it is saved, with the
+        # same modes as bulk translation: glossary + translation, or
+        # translation only.
+        translate_mode = str(data.get("translate_mode", "") or "").strip()
+        if translate_mode not in {"", "full", "only"}:
+            raise AppError("translate_mode must be 'full' or 'only'.")
 
         with scrape_lock:
             if scrape_state["running"]:
@@ -508,15 +520,39 @@ class Handler(BaseHTTPRequestHandler):
                     "result": None,
                     "error": "",
                     "cancelling": False,
+                    "translate_mode": translate_mode,
+                    "translate_queued": 0,
                 }
             )
             scrape_cancel.clear()
 
+        # The novel whose bulk queue this download feeds, once its name is known.
+        fed_novel: list[str] = []
+
+        def feed_translation(progress: dict[str, object]) -> None:
+            progress_novel = str(progress.get("novel") or "")
+            if not translate_mode or not progress_novel:
+                return
+            if not fed_novel:
+                begin_bulk_feed(progress_novel)
+                fed_novel.append(progress_novel)
+            saved_file = str(progress.get("saved_file") or "")
+            if not saved_file:
+                return
+            if append_bulk_feed_item(
+                fed_novel[0], saved_file, chapter_label(saved_file), translate_mode
+            ):
+                with scrape_lock:
+                    scrape_state["translate_queued"] = int(scrape_state.get("translate_queued") or 0) + 1
+
         def update_progress(progress: dict[str, object]) -> None:
             with scrape_lock:
-                scrape_state.update(progress)
+                scrape_state.update(
+                    {key: value for key, value in progress.items() if key != "saved_file"}
+                )
                 scrape_state["running"] = True
                 scrape_state["error"] = ""
+            feed_translation(progress)
             revision.bump()
             # Every downloader reports progress before and after each chapter,
             # so a requested cancel takes effect here, once the count is current.
@@ -582,6 +618,8 @@ class Handler(BaseHTTPRequestHandler):
                         }
                     )
             finally:
+                if fed_novel:
+                    end_bulk_feed(fed_novel[0])
                 revision.bump()
 
         threading.Thread(target=worker, daemon=True).start()

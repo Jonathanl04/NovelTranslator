@@ -154,7 +154,14 @@ export type ScrapeState = {
   error: string;
   /** A cancel was requested; the job stops after the chapter in progress. */
   cancelling: boolean;
+  /** Each saved chapter is queued for bulk translation in this mode ("" = download only). */
+  translate_mode?: DownloadTranslateMode;
+  /** Chapters this download has queued for translation so far. */
+  translate_queued?: number;
 };
+
+/** What happens to chapters as a download saves them. */
+export type DownloadTranslateMode = "" | "full" | "only";
 
 export type UsageBucket = {
   prompt_cache_hit_tokens: number;
@@ -194,6 +201,8 @@ export type BulkTranslationState = {
   items: BulkItem[];
   /** While chapters wait out a Codex usage limit: when they retry (Unix seconds). */
   limit_resume_at?: number;
+  /** A download is still adding chapters to this queue. */
+  following?: boolean;
 };
 
 export type QidianAuthState = {

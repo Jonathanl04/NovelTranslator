@@ -40,6 +40,10 @@ BULK_TRANSLATION_ABORTED_MESSAGE = "Bulk translation aborted."
 _bulk_lock = Lock()
 _bulk_workers: dict[str, Thread] = {}
 _bulk_abort_events: dict[str, Event] = {}
+# Novels with a download still adding chapters to their queue. A worker with
+# nothing left to do waits for more chapters instead of stopping while its
+# novel has a feed.
+_bulk_feeds: dict[str, int] = {}
 
 
 def bulk_state_path(novel: str):
@@ -57,7 +61,9 @@ def limit_resume_at(value: Any) -> int | None:
 
 
 def public_bulk_state(state: dict[str, Any]) -> dict[str, Any]:
-    return {key: value for key, value in state.items() if key != "rolling_glossary"}
+    public = {key: value for key, value in state.items() if key != "rolling_glossary"}
+    public["following"] = bool(_bulk_feeds.get(str(state.get("novel", ""))))
+    return public
 
 
 def flush_pending_glossary_updates(
@@ -253,6 +259,75 @@ def abort_bulk_translation(novel: str) -> dict[str, Any]:
         return state
 
 
+@novel_work
+def begin_bulk_feed(novel: str) -> dict[str, Any]:
+    """Start translating chapters as a download saves them.
+
+    Chapters arrive through append_bulk_feed_item. A running bulk translation
+    for the novel takes them at the end of its queue; otherwise a new one
+    starts and waits for the first chapter.
+    """
+    safe_novel = novel.strip()
+    if not safe_novel:
+        raise AppError("Novel is required.")
+    with _bulk_lock:
+        _bulk_feeds[safe_novel] = _bulk_feeds.get(safe_novel, 0) + 1
+        if _is_worker_alive(safe_novel):
+            state = load_bulk_state(safe_novel)
+            if state.get("aborted", False):
+                state["aborted"] = False
+                state["running"] = True
+                save_bulk_state(safe_novel, state)
+            return state
+        state = save_bulk_state(
+            safe_novel, {"novel": safe_novel, "running": True, "items": []}
+        )
+        _start_worker(safe_novel)
+        log_activity("bulk_feed_started", novel=safe_novel)
+        return state
+
+
+@novel_work
+def append_bulk_feed_item(novel: str, filename: str, title: str, mode: str) -> bool:
+    """Queue a chapter a download just saved. False once the queue was aborted."""
+    safe_novel = novel.strip()
+    item = normalize_bulk_item({"filename": filename, "title": title, "mode": mode})
+    if item["mode"] == "name":
+        raise AppError("Downloaded chapters cannot use the title mode.")
+    item["message"] = "Downloaded, queued for translation"
+    with _bulk_lock:
+        state = load_bulk_state(safe_novel)
+        abort_event = _bulk_abort_events.get(safe_novel)
+        if state.get("aborted", False) or (abort_event is not None and abort_event.is_set()):
+            return False
+        existing = next(
+            (entry for entry in state["items"] if entry["filename"] == item["filename"]),
+            None,
+        )
+        if existing is not None and existing["status"] in {"pending", "translating"}:
+            return True
+        state["items"] = [
+            entry for entry in state["items"] if entry["filename"] != item["filename"]
+        ]
+        state["items"].append(item)
+        state["running"] = True
+        save_bulk_state(safe_novel, state)
+        if not _is_worker_alive(safe_novel):
+            _start_worker(safe_novel)
+        return True
+
+
+def end_bulk_feed(novel: str) -> None:
+    """The download stopped; the queue finishes the chapters it already has."""
+    safe_novel = novel.strip()
+    with _bulk_lock:
+        remaining = _bulk_feeds.get(safe_novel, 0) - 1
+        if remaining > 0:
+            _bulk_feeds[safe_novel] = remaining
+        else:
+            _bulk_feeds.pop(safe_novel, None)
+
+
 def is_bulk_translation_aborted(novel: str) -> bool:
     safe_novel = novel.strip()
     if not safe_novel:
@@ -424,6 +499,40 @@ def _process_bulk_translation_queue(novel: str, abort_event: Event) -> None:
             translations_running -= 1
             translation_slots.notify_all()
 
+    def claim_next_chapter(
+        state: dict[str, Any], position: int, current: dict[str, str], limit: int
+    ) -> bool:
+        """Mark the next pending chapter as translating; True when the window is full."""
+        # Chapters in flight are the translation slots plus one chapter
+        # ahead, and the next chapter may start at most limit places
+        # after the oldest unfinished one.
+        in_flight_names = {item["filename"] for item in in_flight.values()}
+        oldest = min(
+            (
+                index
+                for index, item in enumerate(state["items"])
+                if item["filename"] in in_flight_names
+            ),
+            default=position,
+        )
+        if position - oldest > limit or len(in_flight) > limit:
+            return True
+        for item in state["items"]:
+            if item["filename"] == current["filename"]:
+                item["status"] = "translating"
+                if current["mode"] == "name":
+                    item["phase"] = "translating"
+                    item["message"] = "Translating novel title..."
+                elif current["mode"] == "full":
+                    item["phase"] = "glossary"
+                    item["message"] = "Populating glossary and translating..."
+                else:
+                    item["phase"] = "translating"
+                    item["message"] = "Translating with current glossary..."
+                break
+        save_bulk_state(novel, state)
+        return False
+
     def run_item(
         item: dict[str, str],
         rolling_prompt: list[dict[str, Any]] | None,
@@ -545,36 +654,19 @@ def _process_bulk_translation_queue(novel: str, abort_event: Event) -> None:
                     ),
                     (-1, None),
                 )
-                if current is None:
+                if current is None and not _bulk_feeds.get(novel):
                     break
-                # Chapters in flight are the translation slots plus one chapter
-                # ahead, and the next chapter may start at most limit places
-                # after the oldest unfinished one.
-                in_flight_names = {item["filename"] for item in in_flight.values()}
-                oldest = min(
-                    (
-                        index
-                        for index, item in enumerate(state["items"])
-                        if item["filename"] in in_flight_names
-                    ),
-                    default=position,
-                )
-                window_full = position - oldest > limit or len(in_flight) > limit
-                if not window_full:
-                    for item in state["items"]:
-                        if item["filename"] == current["filename"]:
-                            item["status"] = "translating"
-                            if current["mode"] == "name":
-                                item["phase"] = "translating"
-                                item["message"] = "Translating novel title..."
-                            elif current["mode"] == "full":
-                                item["phase"] = "glossary"
-                                item["message"] = "Populating glossary and translating..."
-                            else:
-                                item["phase"] = "translating"
-                                item["message"] = "Translating with current glossary..."
-                            break
-                    save_bulk_state(novel, state)
+                if current is not None:
+                    window_full = claim_next_chapter(state, position, current, limit)
+            if current is None:
+                # A download is still saving chapters: wait for the next one,
+                # marking chapters done as their translations finish.
+                if in_flight:
+                    done, _ = wait(set(in_flight), timeout=0.5, return_when=FIRST_COMPLETED)
+                    reap(done)
+                else:
+                    abort_event.wait(0.5)
+                continue
             if window_full:
                 done, _ = wait(set(in_flight), return_when=FIRST_COMPLETED)
                 reap(done)
@@ -658,10 +750,17 @@ def _process_bulk_translation_queue(novel: str, abort_event: Event) -> None:
             flush_pending_glossary_updates(novel, pending_existing_glossary_updates)
             final_state = load_bulk_state(novel)
             if _bulk_workers.get(novel) is current_thread():
-                final_state["running"] = False
-                save_bulk_state(novel, final_state)
                 _bulk_workers.pop(novel, None)
                 _bulk_abort_events.pop(novel, None)
+                # A chapter a download queued while this worker was stopping
+                # still needs a worker.
+                restart = not abort_event.is_set() and not final_state.get(
+                    "aborted", False
+                ) and any(item["status"] == "pending" for item in final_state["items"])
+                final_state["running"] = restart
+                save_bulk_state(novel, final_state)
+                if restart:
+                    _start_worker(novel)
         counts: dict[str, int] = {}
         for item in final_state["items"]:
             counts[item["status"]] = counts.get(item["status"], 0) + 1

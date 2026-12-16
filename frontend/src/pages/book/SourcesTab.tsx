@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { ArrowRight, ExternalLink, Link2, Loader2, Replace } from "lucide-react";
 import { api } from "@/api";
 import { Card } from "@/components/Page";
+import { DownloadTranslateToggle, useDownloadTranslateMode } from "@/components/DownloadTranslateToggle";
 import { QidianLoginPanel } from "@/components/QidianLoginPanel";
 import { ScrapeProgress } from "@/components/ScrapeProgress";
 import { Button } from "@/components/ui/button";
@@ -43,6 +44,7 @@ export function SourcesTab() {
   const [bookStart, setBookStart] = useState(String(lastChapter + 1));
   const [sourceStart, setSourceStart] = useState(String(lastChapter + 1));
   const [saving, setSaving] = useState(false);
+  const [translateMode, setTranslateMode] = useDownloadTranslateMode();
 
   // Follow the book as chapters arrive so the next batch is pre-filled.
   useEffect(() => {
@@ -65,6 +67,7 @@ export function SourcesTab() {
       end: toNumber - offset,
       novel,
       chapter_offset: offset,
+      translate_mode: translateMode,
     });
   }
 
@@ -91,6 +94,7 @@ export function SourcesTab() {
           end: sourceStartNumber + DOWNLOAD_BATCH - 1,
           novel,
           chapter_offset: newOffset,
+          translate_mode: translateMode,
         });
       }
     } catch (caught) {
@@ -153,11 +157,13 @@ export function SourcesTab() {
               </Field>
               <Button type="submit" size="lg" disabled={!rangeValid || downloading}>
                 {downloading && scrapeForThisBook ? <Loader2 className="animate-spin" /> : <ArrowRight />}
-                Download
+                {translateMode ? "Download & translate" : "Download"}
               </Button>
+              <DownloadTranslateToggle mode={translateMode} onChange={setTranslateMode} disabled={downloading} className="mb-1.5" />
               <p className="basis-full text-xs text-muted-foreground">
                 The book has chapters up to {formatInteger(lastChapter)}.
                 {offset !== 0 && rangeValid && ` Fetches source chapters ${fromNumber - offset}–${toNumber - offset}.`}
+                {translateMode && " Each chapter starts translating as soon as it is saved, so you don't have to wait for the whole download."}
               </p>
             </form>
           )}

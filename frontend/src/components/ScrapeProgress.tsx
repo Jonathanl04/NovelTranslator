@@ -1,5 +1,5 @@
 import { Link } from "react-router-dom";
-import { Ban, CircleAlert, CircleCheck, Loader2, X } from "lucide-react";
+import { Ban, CircleAlert, CircleCheck, Languages, Loader2, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { bookPath, formatInteger } from "@/appUtils";
 import { cn } from "@/lib/utils";
@@ -53,6 +53,20 @@ export function ScrapeProgress({
           </Link>
         )}
       </div>
+      {state.translate_mode && (state.result?.novel || state.novel) && (
+        <div className="flex items-center gap-2 text-xs text-muted-foreground">
+          <Languages className="size-3.5 shrink-0" />
+          <span className="min-w-0 flex-1 truncate">
+            {state.running
+              ? `Translating chapters as they download · ${formatInteger(state.translate_queued ?? 0)} queued`
+              : `${formatInteger(state.translate_queued ?? 0)} ${state.translate_queued === 1 ? "chapter" : "chapters"} sent to translation`}
+            {state.translate_mode === "full" ? " with glossary updates" : ""}
+          </span>
+          <Link to={bookPath(state.result?.novel || state.novel)} className="shrink-0 font-medium text-foreground underline-offset-4 hover:underline">
+            View progress
+          </Link>
+        </div>
+      )}
       {state.running && (
         <div className="h-1 overflow-hidden rounded-full bg-muted">
           <div

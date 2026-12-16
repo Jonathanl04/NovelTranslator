@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "@/api";
-import type { NovelMetadata, QidianAuthState, ScrapeState } from "@/types";
+import type { DownloadTranslateMode, NovelMetadata, QidianAuthState, ScrapeState } from "@/types";
 import { useOnServerChange } from "@/state/revision";
 import { clearReadingProgress, errorMessage, forgetRecentBook, getRecentBooks, pushRecentBook } from "@/appUtils";
 
@@ -18,7 +18,14 @@ const emptyScrapeState: ScrapeState = {
   cancelling: false,
 };
 
-export type ScrapeRequest = { url: string; start: number; end: number; novel?: string; chapter_offset?: number };
+export type ScrapeRequest = {
+  url: string;
+  start: number;
+  end: number;
+  novel?: string;
+  chapter_offset?: number;
+  translate_mode?: DownloadTranslateMode;
+};
 
 export function useLibrary(onStatus: (message: string, isError?: boolean) => void) {
   const [novels, setNovels] = useState<string[]>([]);
