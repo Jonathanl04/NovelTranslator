@@ -1,11 +1,11 @@
 import { useMemo, useState, type FormEvent } from "react";
 import { Link } from "react-router-dom";
-import { ArrowUp, Loader2 } from "lucide-react";
+import { Download, Languages, Loader2 } from "lucide-react";
 import { BookCover } from "@/components/BookCover";
-import { DownloadTranslateToggle, useDownloadTranslateMode } from "@/components/DownloadTranslateToggle";
 import { Page, ProgressBar } from "@/components/Page";
 import { QidianLoginPanel } from "@/components/QidianLoginPanel";
 import { ScrapeProgress } from "@/components/ScrapeProgress";
+import { Button } from "@/components/ui/button";
 import {
   SUPPORTED_SITES,
   bookPath,
@@ -20,7 +20,7 @@ import {
 } from "@/appUtils";
 import { useLibraryContext } from "@/state/library";
 import { useStatus } from "@/state/status";
-import type { NovelMetadata } from "@/types";
+import type { DownloadTranslateMode, NovelMetadata } from "@/types";
 
 export function HomePage() {
   const library = useLibraryContext();
@@ -28,7 +28,6 @@ export function HomePage() {
   const [url, setUrl] = useState("");
   const [start, setStart] = useState("1");
   const [end, setEnd] = useState("30");
-  const [translateMode, setTranslateMode] = useDownloadTranslateMode();
   const trimmedUrl = url.trim();
   const supported = isSupportedSource(trimmedUrl);
   const busy = library.scrapeState.running;
@@ -54,7 +53,7 @@ export function HomePage() {
     setEnd(String(next + 29));
   }
 
-  async function submit(event?: FormEvent) {
+  async function submit(translateMode: DownloadTranslateMode, event?: FormEvent) {
     event?.preventDefault();
     if (!trimmedUrl) return;
     if (!supported) {
@@ -74,6 +73,8 @@ export function HomePage() {
       translate_mode: translateMode,
     });
   }
+  // The button that started the running download shows the spinner.
+  const runningMode = busy ? (library.scrapeState.translate_mode ?? "") : null;
 
   return (
     <Page className="max-w-3xl pt-[12vh] sm:pt-[16vh]">
@@ -89,7 +90,7 @@ export function HomePage() {
       </h1>
 
       <form
-        onSubmit={submit}
+        onSubmit={(event) => void submit("", event)}
         className="mt-3 rounded-2xl border bg-card shadow-sm transition-colors focus-within:border-ring/50"
       >
         <label htmlFor="scrape-url" className="sr-only">Source URL</label>
@@ -103,7 +104,7 @@ export function HomePage() {
           onKeyDown={(event) => {
             if (event.key === "Enter" && !event.shiftKey) {
               event.preventDefault();
-              void submit();
+              void submit("");
             }
           }}
         />
@@ -114,19 +115,19 @@ export function HomePage() {
             <span>–</span>
             <RangeInput label="Last chapter" value={end} onChange={setEnd} />
           </div>
-          <DownloadTranslateToggle mode={translateMode} onChange={setTranslateMode} disabled={busy} />
           {trimmedUrl && !supported && (
             <span className="text-xs text-destructive">Unsupported site</span>
           )}
-          <button
-            type="submit"
-            disabled={!canSubmit}
-            className="ml-auto grid size-8 place-items-center rounded-full bg-primary text-primary-foreground transition-opacity disabled:opacity-30"
-            aria-label={translateMode ? "Download and translate chapters" : "Download chapters"}
-            title={translateMode ? "Download and translate chapters" : "Download chapters"}
-          >
-            {busy ? <Loader2 className="size-4 animate-spin" /> : <ArrowUp className="size-4" />}
-          </button>
+          <div className="ml-auto flex gap-2">
+            <Button type="submit" variant="outline" className="rounded-full" disabled={!canSubmit}>
+              {runningMode === "" ? <Loader2 className="animate-spin" /> : <Download />}
+              Download
+            </Button>
+            <Button type="button" className="rounded-full" disabled={!canSubmit} onClick={() => void submit("full")}>
+              {runningMode === "full" ? <Loader2 className="animate-spin" /> : <Languages />}
+              Download & translate
+            </Button>
+          </div>
         </div>
       </form>
 

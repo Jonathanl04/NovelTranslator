@@ -1,10 +1,9 @@
-import type { Chapter, DownloadTranslateMode, GlossaryEntry, NovelMetadata } from "@/types";
+import type { Chapter, GlossaryEntry, NovelMetadata } from "@/types";
 
 export const SELECTED_NOVEL_STORAGE_KEY = "novel-translator:selected-novel";
 const READING_PROGRESS_STORAGE_KEY = "novel-translator:reading-progress";
 const RECENT_BOOKS_STORAGE_KEY = "novel-translator:recent-books";
 const READER_PREFS_STORAGE_KEY = "novel-translator:reader-prefs";
-const DOWNLOAD_TRANSLATE_MODE_STORAGE_KEY = "novel-translator:download-translate-mode";
 const MAX_RECENT_BOOKS = 8;
 
 export type BookTab = "chapters" | "sources" | "glossary";
@@ -111,16 +110,6 @@ export function getReaderPrefs(): ReaderPrefs {
 
 export function saveReaderPrefs(prefs: ReaderPrefs) {
   writeStorage(READER_PREFS_STORAGE_KEY, JSON.stringify(prefs));
-}
-
-/** Whether downloads also translate chapters as they arrive, remembered between visits. */
-export function getDownloadTranslateMode(): DownloadTranslateMode {
-  const stored = readStorage(DOWNLOAD_TRANSLATE_MODE_STORAGE_KEY);
-  return stored === "full" ? stored : "";
-}
-
-export function saveDownloadTranslateMode(mode: DownloadTranslateMode) {
-  writeStorage(DOWNLOAD_TRANSLATE_MODE_STORAGE_KEY, mode || null);
 }
 
 export function cleanGlossary(entries: GlossaryEntry[]) {

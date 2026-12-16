@@ -60,7 +60,6 @@ export function ScrapeProgress({
             {state.running
               ? `Translating chapters as they download · ${formatInteger(state.translate_queued ?? 0)} queued`
               : `${formatInteger(state.translate_queued ?? 0)} ${state.translate_queued === 1 ? "chapter" : "chapters"} sent to translation`}
-            {state.translate_mode === "full" ? " with glossary updates" : ""}
           </span>
           <Link to={bookPath(state.result?.novel || state.novel)} className="shrink-0 font-medium text-foreground underline-offset-4 hover:underline">
             View progress

@@ -1,8 +1,7 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
-import { ArrowRight, ExternalLink, Link2, Loader2, Replace } from "lucide-react";
+import { ArrowRight, Download, ExternalLink, Languages, Link2, Loader2, Replace } from "lucide-react";
 import { api } from "@/api";
 import { Card } from "@/components/Page";
-import { DownloadTranslateToggle, useDownloadTranslateMode } from "@/components/DownloadTranslateToggle";
 import { QidianLoginPanel } from "@/components/QidianLoginPanel";
 import { ScrapeProgress } from "@/components/ScrapeProgress";
 import { Button } from "@/components/ui/button";
@@ -13,7 +12,7 @@ import { cn } from "@/lib/utils";
 import { useBook } from "@/state/book";
 import { useLibraryContext } from "@/state/library";
 import { useStatus } from "@/state/status";
-import type { SourceEntry } from "@/types";
+import type { DownloadTranslateMode, SourceEntry } from "@/types";
 
 const DOWNLOAD_BATCH = 30;
 
@@ -36,6 +35,8 @@ export function SourcesTab() {
   const sourceUrl = metadata?.source_url || "";
   const scrapeForThisBook = library.scrapeState.novel === novel;
   const downloading = library.scrapeState.running;
+  // The button that started this book's running download shows the spinner.
+  const runningMode = downloading && scrapeForThisBook ? (library.scrapeState.translate_mode ?? "") : null;
 
   const [from, setFrom] = useState(String(lastChapter + 1));
   const [to, setTo] = useState(String(lastChapter + DOWNLOAD_BATCH));
@@ -44,7 +45,6 @@ export function SourcesTab() {
   const [bookStart, setBookStart] = useState(String(lastChapter + 1));
   const [sourceStart, setSourceStart] = useState(String(lastChapter + 1));
   const [saving, setSaving] = useState(false);
-  const [translateMode, setTranslateMode] = useDownloadTranslateMode();
 
   // Follow the book as chapters arrive so the next batch is pre-filled.
   useEffect(() => {
@@ -58,8 +58,8 @@ export function SourcesTab() {
   const toNumber = toInt(to);
   const rangeValid = fromNumber >= 1 && toNumber >= fromNumber && fromNumber - offset >= 1;
 
-  async function download(event: FormEvent) {
-    event.preventDefault();
+  async function download(translateMode: DownloadTranslateMode, event?: FormEvent) {
+    event?.preventDefault();
     if (!sourceUrl || !rangeValid) return;
     await library.runScrape({
       url: sourceUrl,
@@ -94,7 +94,6 @@ export function SourcesTab() {
           end: sourceStartNumber + DOWNLOAD_BATCH - 1,
           novel,
           chapter_offset: newOffset,
-          translate_mode: translateMode,
         });
       }
     } catch (caught) {
@@ -147,7 +146,7 @@ export function SourcesTab() {
           </div>
 
           {sourceUrl && !changing && (
-            <form onSubmit={download} className="flex flex-wrap items-end gap-3 border-t bg-muted/20 px-4 py-3">
+            <form onSubmit={(event) => void download("", event)} className="flex flex-wrap items-end gap-3 border-t bg-muted/20 px-4 py-3">
               <Field label="Download chapters" htmlFor="download-from">
                 <div className="flex items-center gap-2">
                   <Input id="download-from" type="number" min={1} className="h-9 w-24 bg-card" value={from} onChange={(event) => setFrom(event.target.value)} />
@@ -155,15 +154,17 @@ export function SourcesTab() {
                   <Input aria-label="Last chapter" type="number" min={1} className="h-9 w-24 bg-card" value={to} onChange={(event) => setTo(event.target.value)} />
                 </div>
               </Field>
-              <Button type="submit" size="lg" disabled={!rangeValid || downloading}>
-                {downloading && scrapeForThisBook ? <Loader2 className="animate-spin" /> : <ArrowRight />}
-                {translateMode ? "Download & translate" : "Download"}
+              <Button type="submit" variant="outline" size="lg" className="bg-card" disabled={!rangeValid || downloading}>
+                {runningMode === "" ? <Loader2 className="animate-spin" /> : <Download />}
+                Download
               </Button>
-              <DownloadTranslateToggle mode={translateMode} onChange={setTranslateMode} disabled={downloading} className="mb-1.5" />
+              <Button type="button" size="lg" disabled={!rangeValid || downloading} onClick={() => void download("full")}>
+                {runningMode === "full" ? <Loader2 className="animate-spin" /> : <Languages />}
+                Download & translate
+              </Button>
               <p className="basis-full text-xs text-muted-foreground">
                 The book has chapters up to {formatInteger(lastChapter)}.
                 {offset !== 0 && rangeValid && ` Fetches source chapters ${fromNumber - offset}–${toNumber - offset}.`}
-                {translateMode && " Each chapter starts translating as soon as it is saved, so you don't have to wait for the whole download."}
               </p>
             </form>
           )}
