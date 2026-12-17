@@ -14,6 +14,7 @@ import type {
   LibraryMetadata,
   NovelMetadata,
   OpenRouterProvider,
+  OpenRouterProviderCosts,
   QidianAuthState,
   ScrapeState,
   TranslationResult,
@@ -87,6 +88,8 @@ export const api = {
   }) => request<Config>("/api/config", { method: "POST", body: JSON.stringify(payload) }),
   openrouterProviders: (model: string) =>
     request<OpenRouterProvider[]>(`/api/openrouter/providers?model=${encodeURIComponent(model)}`),
+  openrouterProviderCosts: (model: string) =>
+    request<OpenRouterProviderCosts>(`/api/openrouter/provider-costs?model=${encodeURIComponent(model)}`),
   codexAuth: () => request<CodexAuth>("/api/codex/auth"),
   codexLogin: (deviceCode = false) =>
     request<{ auth_url?: string; verification_url?: string; user_code?: string; status: "pending" }>(

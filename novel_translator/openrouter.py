@@ -8,6 +8,7 @@ import urllib.request
 from typing import Any
 
 from . import settings
+from .cost_estimate import provider_costs
 from .errors import AppError
 from .failure_log import log_request_error
 from .usage import record_llm_usage
@@ -262,6 +263,24 @@ def openrouter_model_providers(
     api_key: str = "",
     opener: Any = urllib.request.urlopen,
 ) -> list[dict[str, Any]]:
+    return providers_from_endpoints(openrouter_model_endpoints(model, api_key, opener))
+
+
+def openrouter_provider_costs(
+    model: str,
+    api_key: str = "",
+    opener: Any = urllib.request.urlopen,
+) -> dict[str, Any]:
+    """The model's providers with prices and an estimated cost per chapter from past usage."""
+    endpoints = openrouter_model_endpoints(model, api_key, opener)
+    return provider_costs(model.strip(), endpoints, providers_from_endpoints(endpoints))
+
+
+def openrouter_model_endpoints(
+    model: str,
+    api_key: str = "",
+    opener: Any = urllib.request.urlopen,
+) -> list[Any]:
     model = model.strip()
     if not model:
         raise AppError("model is required.")
@@ -285,7 +304,7 @@ def openrouter_model_providers(
     except json.JSONDecodeError as exc:
         raise AppError("OpenRouter returned invalid provider JSON.", 502) from exc
 
-    return providers_from_endpoints(endpoint_items(data))
+    return endpoint_items(data)
 
 
 def providers_from_endpoints(endpoints: list[Any]) -> list[dict[str, Any]]:

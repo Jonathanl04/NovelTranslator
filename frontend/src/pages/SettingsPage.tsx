@@ -41,7 +41,8 @@ import type {
   Config,
   GlossaryStrategy,
   LlmBackend,
-  OpenRouterProvider,
+  OpenRouterProviderCost,
+  OpenRouterProviderCosts,
   OptInServiceTier,
   ReasoningEffort,
   ServiceTier,
@@ -821,16 +822,88 @@ type TierAvailability =
   | { status: "error"; error: string };
 
 // One endpoints request per model while the page is open, shared by every picker.
-const providerRequests = new Map<string, Promise<OpenRouterProvider[]>>();
+const providerRequests = new Map<string, Promise<OpenRouterProviderCosts>>();
 
-function modelProviders(model: string, refresh = false) {
+function modelProviderCosts(model: string, refresh = false) {
   let request = refresh ? undefined : providerRequests.get(model);
   if (!request) {
-    request = api.openrouterProviders(model);
+    request = api.openrouterProviderCosts(model);
     providerRequests.set(model, request);
     request.catch(() => providerRequests.delete(model));
   }
   return request;
+}
+
+function modelProviders(model: string, refresh = false) {
+  return modelProviderCosts(model, refresh).then((costs) => costs.providers);
+}
+
+/** The estimated cost per chapter of one added model on its provider, once loaded. */
+function useProviderCost(model: string, provider: string) {
+  const [cost, setCost] = useState<OpenRouterProviderCost | null>(null);
+  useEffect(() => {
+    let active = true;
+    setCost(null);
+    modelProviders(model)
+      .then((providers) => { if (active) setCost(providers.find((item) => item.provider === provider) ?? null); })
+      .catch(() => undefined);
+    return () => { active = false; };
+  }, [model, provider]);
+  return cost;
+}
+
+const HIDE_FP4_STORAGE_KEY = "novel-translator:hide-fp4-providers";
+const ESTIMATE_CHAPTERS = 100;
+const PROVIDERS_SHOWN = 10;
+
+function readHideFp4() {
+  try {
+    return localStorage.getItem(HIDE_FP4_STORAGE_KEY) !== "0";
+  } catch {
+    return true;
+  }
+}
+
+function writeHideFp4(hide: boolean) {
+  try {
+    localStorage.setItem(HIDE_FP4_STORAGE_KEY, hide ? "1" : "0");
+  } catch {
+    // Storage can be unavailable; the toggle then lasts until the page closes.
+  }
+}
+
+function isFp4(quantization: string) {
+  return /fp4/i.test(quantization);
+}
+
+/** "$0.15" for the estimated cost of ESTIMATE_CHAPTERS chapters. */
+function formatEstimate(costPerChapter: number) {
+  const total = costPerChapter * ESTIMATE_CHAPTERS;
+  return new Intl.NumberFormat(undefined, {
+    style: "currency",
+    currency: "USD",
+    minimumFractionDigits: 2,
+    maximumFractionDigits: total < 0.1 ? 3 : 2,
+  }).format(total);
+}
+
+/** " · $0.15 now, $0.30 at peak" for a provider whose price changes by time of day. */
+function scheduleCostText(cost: OpenRouterProviderCost) {
+  if (!cost.cost_range || cost.cost_per_chapter === null) return "";
+  const [low, high] = cost.cost_range;
+  const now = cost.cost_per_chapter;
+  const near = (a: number, b: number) => Math.abs(a - b) <= Math.max(a, b) * 1e-6;
+  if (near(now, low)) return ` · ${formatEstimate(low)} now, ${formatEstimate(high)} at peak`;
+  if (near(now, high)) return ` · ${formatEstimate(high)} now, ${formatEstimate(low)} off-peak`;
+  return ` · ${formatEstimate(now)} now, ${formatEstimate(low)}–${formatEstimate(high)} over the week`;
+}
+
+function basisText(basis: OpenRouterProviderCosts["basis"]) {
+  if (basis.source === "none") return "No translation history yet, so costs cannot be estimated. Prices are per token.";
+  const chapters = `${basis.chapters} chapter${basis.chapters === 1 ? "" : "s"}`;
+  const cache = basis.cache_hit_rate !== null ? `, ${Math.round(basis.cache_hit_rate * 100)}% of prompt tokens cached` : "";
+  if (basis.source === "model") return `Estimated from your last ${chapters} with this model${cache}.`;
+  return `Estimated from your last ${chapters} on ${basis.models.join(", ")}${cache}. This model counts tokens differently, so totals are rough; the order holds.`;
 }
 
 /** The opt-in tiers OpenRouter lists for this model from this provider. */
@@ -921,6 +994,41 @@ function AddedModelTiers({ model, provider }: { model: string; provider: string 
   return availability.status === "ready" ? <TierBadges tiers={availability.tiers} /> : null;
 }
 
+function AddedModelCost({ model, provider }: { model: string; provider: string }) {
+  const cost = useProviderCost(model, provider);
+  if (!cost) return null;
+  return (
+    <>
+      <QuantizationBadge quantization={cost.quantization} />
+      {cost.cost_per_chapter !== null ? <CostLabel cost={cost} /> : null}
+    </>
+  );
+}
+
+function QuantizationBadge({ quantization }: { quantization: string }) {
+  if (!quantization || quantization === "unknown") {
+    return <Badge variant="outline" className="text-muted-foreground" title="The provider does not say how the model is quantized">quant ?</Badge>;
+  }
+  return (
+    <Badge variant={isFp4(quantization) ? "destructive" : "outline"} className={isFp4(quantization) ? "" : "text-muted-foreground"}>
+      {quantization}
+    </Badge>
+  );
+}
+
+function CostLabel({ cost }: { cost: OpenRouterProviderCost }) {
+  if (cost.cost_per_chapter === null) return <span className="text-xs text-muted-foreground">No price</span>;
+  const own = cost.estimate_source === "provider"
+    ? `From your ${cost.provider_chapters} chapters on this provider`
+    : "From your past usage";
+  return (
+    <span className="whitespace-nowrap text-xs tabular-nums" title={`${own}. Estimated cost of ${ESTIMATE_CHAPTERS} chapters at current prices.`}>
+      <span className="font-medium">{formatEstimate(cost.cost_per_chapter)}</span>
+      <span className="text-muted-foreground"> / {ESTIMATE_CHAPTERS} ch</span>
+    </span>
+  );
+}
+
 /** The added OpenRouter models, and a search that adds a model with one click per provider. */
 function ModelLibrary({
   models,
@@ -933,7 +1041,8 @@ function ModelLibrary({
 }) {
   const [query, setQuery] = useState("");
   const [searched, setSearched] = useState("");
-  const [results, setResults] = useState<OpenRouterProvider[] | null>(null);
+  const [results, setResults] = useState<OpenRouterProviderCosts | null>(null);
+  const [hideFp4, setHideFp4] = useState(readHideFp4);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
 
@@ -943,10 +1052,10 @@ function ModelLibrary({
     setError("");
     setLoading(true);
     try {
-      const providers = await modelProviders(model, true);
+      const costs = await modelProviderCosts(model, true);
       setSearched(model);
-      setResults(providers);
-      if (!providers.length) setError(`OpenRouter has no providers for ${model}. Check the model ID.`);
+      setResults(costs);
+      if (!costs.providers.length) setError(`OpenRouter has no providers for ${model}. Check the model ID.`);
     } catch (caught) {
       setResults(null);
       setError(errorText(caught));
@@ -967,6 +1076,7 @@ function ModelLibrary({
               <span className="min-w-0 flex-1 truncate font-medium">{item.model}</span>
               <Badge variant="secondary">{item.provider}</Badge>
               <AddedModelTiers model={item.model} provider={item.provider} />
+              <AddedModelCost model={item.model} provider={item.provider} />
               <Button
                 type="button"
                 variant="ghost"
@@ -1008,39 +1118,116 @@ function ModelLibrary({
       </form>
 
       {error ? <p className="text-xs text-destructive">{error}</p> : null}
-      {results?.length ? (
-        <div className="grid gap-1.5">
-          <div className="text-xs text-muted-foreground">
-            Providers for <span className="font-medium text-foreground">{searched}</span>
-          </div>
-          <ul className="grid divide-y rounded-lg border">
-            {results.map((item) => {
-              const added = isAdded(item.provider);
-              return (
-                <li key={item.provider} className="flex min-w-0 flex-wrap items-center gap-2 px-3 py-2 text-sm">
-                  <span className="min-w-0 flex-1 truncate">
-                    <span className="font-medium">{item.provider}</span>
-                    {item.name && item.name !== item.provider ? (
-                      <span className="text-muted-foreground"> · {item.name}</span>
-                    ) : null}
-                  </span>
-                  <TierBadges tiers={item.service_tiers} />
-                  <Button
-                    type="button"
-                    variant={added ? "ghost" : "outline"}
-                    size="sm"
-                    disabled={added}
-                    onClick={() => onAdd({ model: searched, provider: item.provider })}
-                  >
-                    {added ? <Check /> : <Plus />}
-                    {added ? "Added" : "Add"}
-                  </Button>
-                </li>
-              );
-            })}
-          </ul>
-        </div>
+      {results?.providers.length ? (
+        <ProviderResults
+          model={searched}
+          results={results}
+          hideFp4={hideFp4}
+          onHideFp4Change={(hide) => { setHideFp4(hide); writeHideFp4(hide); }}
+          isAdded={isAdded}
+          onAdd={(provider) => onAdd({ model: searched, provider })}
+        />
       ) : null}
+    </div>
+  );
+}
+
+/** A model's providers, cheapest first by estimated cost per chapter. */
+function ProviderResults({
+  model,
+  results,
+  hideFp4,
+  onHideFp4Change,
+  isAdded,
+  onAdd,
+}: {
+  model: string;
+  results: OpenRouterProviderCosts;
+  hideFp4: boolean;
+  onHideFp4Change: (hide: boolean) => void;
+  isAdded: (provider: string) => boolean;
+  onAdd: (provider: string) => void;
+}) {
+  const fp4Count = results.providers.filter((item) => isFp4(item.quantization)).length;
+  const [showAll, setShowAll] = useState(false);
+  const matching = hideFp4 ? results.providers.filter((item) => !isFp4(item.quantization)) : results.providers;
+  const shown = showAll ? matching : matching.slice(0, PROVIDERS_SHOWN);
+  const cheapest = matching.find((item) => item.cost_per_chapter !== null)?.provider;
+  return (
+    <div className="grid gap-1.5">
+      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+        <span>
+          Providers for <span className="font-medium text-foreground">{model}</span>, cheapest first
+        </span>
+        {fp4Count ? (
+          <label className="flex cursor-pointer items-center gap-1.5">
+            <input
+              type="checkbox"
+              className="size-3.5 accent-primary"
+              checked={hideFp4}
+              onChange={(event) => onHideFp4Change(event.target.checked)}
+            />
+            Hide fp4 ({fp4Count})
+          </label>
+        ) : null}
+      </div>
+      <ul className="grid divide-y rounded-lg border">
+        {shown.map((item) => {
+          const added = isAdded(item.provider);
+          return (
+            <li key={item.provider} className="grid gap-1 px-3 py-2 text-sm">
+              <div className="flex min-w-0 flex-wrap items-center gap-2">
+                <span className="min-w-0 flex-1 truncate">
+                  <span className="font-medium">{item.provider}</span>
+                  {item.name && item.name !== item.provider ? (
+                    <span className="text-muted-foreground"> · {item.name}</span>
+                  ) : null}
+                </span>
+                {item.provider === cheapest ? (
+                  <Badge variant="outline" className="border-success/40 text-success">Cheapest</Badge>
+                ) : null}
+                <QuantizationBadge quantization={item.quantization} />
+                {item.spot ? (
+                  <Badge variant="outline" className="text-muted-foreground" title="Spot capacity is cheaper but can be withdrawn, so requests may fail or queue">Spot</Badge>
+                ) : null}
+                <TierBadges tiers={item.service_tiers} />
+                <CostLabel cost={item} />
+                <Button
+                  type="button"
+                  variant={added ? "ghost" : "outline"}
+                  size="sm"
+                  disabled={added}
+                  onClick={() => onAdd(item.provider)}
+                >
+                  {added ? <Check /> : <Plus />}
+                  {added ? "Added" : "Add"}
+                </Button>
+              </div>
+              {item.price_note || item.estimate_source === "provider" ? (
+                <div className="flex flex-wrap gap-x-3 text-xs text-muted-foreground">
+                  {item.price_note ? (
+                    <span className="text-warning">
+                      Price {item.price_note}{scheduleCostText(item)}
+                    </span>
+                  ) : null}
+                  {item.estimate_source === "provider" ? (
+                    <span>
+                      From your {item.provider_chapters} chapters here
+                      {item.provider_cache_hit_rate !== null ? `, ${Math.round(item.provider_cache_hit_rate * 100)}% cached` : ""}
+                    </span>
+                  ) : null}
+                </div>
+              ) : null}
+            </li>
+          );
+        })}
+      </ul>
+      {matching.length > PROVIDERS_SHOWN ? (
+        <Button type="button" variant="ghost" size="sm" className="justify-self-start" onClick={() => setShowAll(!showAll)}>
+          {showAll ? "Show the cheapest only" : `Show all ${matching.length} providers`}
+        </Button>
+      ) : null}
+      <p className="text-xs text-muted-foreground">{basisText(results.basis)}</p>
     </div>
   );
 }

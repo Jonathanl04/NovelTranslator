@@ -10,6 +10,36 @@ export type OpenRouterProvider = {
   service_tiers: OptInServiceTier[];
 };
 
+/** A provider with its prices and the estimated cost of a chapter from past usage. */
+export type OpenRouterProviderCost = OpenRouterProvider & {
+  quantization: string;
+  spot: boolean;
+  /** Per-token prices in effect now. */
+  prices: { prompt: number | null; completion: number | null; cache_read: number | null; cache_write: number | null };
+  /** When the price changes by time of day, e.g. "2× Mon–Fri 01:00–04:00 UTC". */
+  price_note: string;
+  /** True while a time-of-day price is in effect, so cost_per_chapter differs from the usual. */
+  price_override_now: boolean;
+  cost_per_chapter: number | null;
+  /** [cheapest, dearest] cost per chapter across time-of-day prices; null when the price is flat. */
+  cost_range: [number, number] | null;
+  /** provider: this provider's own history; model: this model's; all: every model's. */
+  estimate_source: "provider" | "model" | "all";
+  provider_chapters: number;
+  provider_cache_hit_rate: number | null;
+};
+
+export type OpenRouterProviderCosts = {
+  basis: {
+    source: "model" | "all" | "none";
+    chapters: number;
+    models: string[];
+    cache_hit_rate: number | null;
+  };
+  /** Cheapest first; providers without prices last. */
+  providers: OpenRouterProviderCost[];
+};
+
 export type LlmBackend = "openrouter" | "codex";
 export type ReasoningEffort = "none" | "low" | "medium" | "high";
 export type ServiceTier = "default" | "flex" | "priority";

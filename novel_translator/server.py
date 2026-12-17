@@ -50,7 +50,7 @@ from .codex_backend import (
     logout_codex,
     start_codex_login,
 )
-from .openrouter import codex_api_cost_estimates, openrouter_model_providers
+from .openrouter import codex_api_cost_estimates, openrouter_model_providers, openrouter_provider_costs
 from .errors import AppError
 from .epub import build_translated_epub
 from .glossary import load_glossary, save_glossary
@@ -218,6 +218,11 @@ class Handler(BaseHTTPRequestHandler):
                 query = urllib.parse.parse_qs(parsed.query)
                 config = load_config()
                 self.json(openrouter_model_providers(first(query, "model"), config["openrouter_api_key"]))
+                return
+            if method == "GET" and parsed.path == "/api/openrouter/provider-costs":
+                query = urllib.parse.parse_qs(parsed.query)
+                config = load_config()
+                self.json(openrouter_provider_costs(first(query, "model"), config["openrouter_api_key"]))
                 return
             if method == "GET" and parsed.path == "/api/novels":
                 self.json(list_novels())
