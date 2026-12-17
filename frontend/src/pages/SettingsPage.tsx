@@ -1137,25 +1137,29 @@ function ModelLibrary({
       {models.length ? (
         <ul className="grid divide-y rounded-lg border">
           {models.map((item, index) => (
-            <li key={`${item.provider}:${item.model}`} className="flex min-w-0 flex-wrap items-center gap-2 px-3 py-2 text-sm">
-              <span className="min-w-0 flex-1 truncate font-medium">{item.model}</span>
-              <AddedModelProviderPicker
-                model={item.model}
-                provider={item.provider}
-                onChange={(provider) => onChangeProvider(index, provider)}
-              />
-              <AddedModelTiers model={item.model} provider={item.provider} />
-              <AddedModelCost model={item.model} provider={item.provider} />
+            <li key={`${item.provider}:${item.model}`} className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1.5 px-3 py-2 text-sm">
+              <span className="min-w-0 flex-1 truncate font-medium" title={item.model}>{item.model}</span>
+              {/* On phones the remove button stays beside the name and the details wrap below. */}
               <Button
                 type="button"
                 variant="ghost"
                 size="icon-sm"
+                className="sm:order-last"
                 onClick={() => onRemove(index)}
                 aria-label={`Remove ${item.model} (${item.provider})`}
                 title="Remove model"
               >
                 <Trash2 />
               </Button>
+              <div className="flex min-w-0 basis-full flex-wrap items-center gap-2 sm:basis-auto">
+                <AddedModelProviderPicker
+                  model={item.model}
+                  provider={item.provider}
+                  onChange={(provider) => onChangeProvider(index, provider)}
+                />
+                <AddedModelTiers model={item.model} provider={item.provider} />
+                <AddedModelCost model={item.model} provider={item.provider} />
+              </div>
             </li>
           ))}
         </ul>
@@ -1170,7 +1174,7 @@ function ModelLibrary({
         onSubmit={(event) => { event.preventDefault(); void search(); }}
       >
         <Label htmlFor="new-model-settings">Add a model</Label>
-        <div className="flex gap-2">
+        <div className="flex flex-col gap-2 sm:flex-row">
           <Input
             id="new-model-settings"
             value={query}
@@ -1245,32 +1249,35 @@ function ProviderResults({
           const added = isAdded(item.provider);
           return (
             <li key={item.provider} className="grid gap-1 px-3 py-2 text-sm">
-              <div className="flex min-w-0 flex-wrap items-center gap-2">
+              <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1.5">
                 <span className="min-w-0 flex-1 truncate">
                   <span className="font-medium">{item.provider}</span>
                   {item.name && item.name !== item.provider ? (
                     <span className="text-muted-foreground"> · {item.name}</span>
                   ) : null}
                 </span>
-                {item.provider === cheapest ? (
-                  <Badge variant="outline" className="border-success/40 text-success">Cheapest</Badge>
-                ) : null}
-                <QuantizationBadge quantization={item.quantization} />
-                {item.spot ? (
-                  <Badge variant="outline" className="text-muted-foreground" title="Spot capacity is cheaper but can be withdrawn, so requests may fail or queue">Spot</Badge>
-                ) : null}
-                <TierBadges tiers={item.service_tiers} />
-                <CostLabel cost={item} />
                 <Button
                   type="button"
                   variant={added ? "ghost" : "outline"}
                   size="sm"
+                  className="sm:order-last"
                   disabled={added}
                   onClick={() => onAdd(item.provider)}
                 >
                   {added ? <Check /> : <Plus />}
                   {added ? "Added" : "Add"}
                 </Button>
+                <div className="flex min-w-0 basis-full flex-wrap items-center gap-2 sm:basis-auto">
+                  {item.provider === cheapest ? (
+                    <Badge variant="outline" className="border-success/40 text-success">Cheapest</Badge>
+                  ) : null}
+                  <QuantizationBadge quantization={item.quantization} />
+                  {item.spot ? (
+                    <Badge variant="outline" className="text-muted-foreground" title="Spot capacity is cheaper but can be withdrawn, so requests may fail or queue">Spot</Badge>
+                  ) : null}
+                  <TierBadges tiers={item.service_tiers} />
+                  <CostLabel cost={item} />
+                </div>
               </div>
               {item.price_note || item.estimate_source === "provider" ? (
                 <div className="flex flex-wrap gap-x-3 text-xs text-muted-foreground">
