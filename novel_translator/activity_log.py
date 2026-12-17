@@ -49,6 +49,7 @@ def usage_fields(response: Any) -> dict[str, int]:
     fields = {
         "prompt_tokens": usage.get("prompt_tokens"),
         "cached_tokens": details.get("cached_tokens") if isinstance(details, dict) else None,
+        "cache_write_tokens": details.get("cache_write_tokens") if isinstance(details, dict) else None,
         "completion_tokens": usage.get("completion_tokens"),
         "reasoning_tokens": (
             completion_details.get("reasoning_tokens")

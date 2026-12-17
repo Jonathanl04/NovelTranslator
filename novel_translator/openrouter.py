@@ -27,6 +27,19 @@ _response_format_lock = threading.Lock()
 _pricing_lock = threading.Lock()
 _pricing_catalog: dict[str, dict[str, Any]] = {}
 _pricing_expires_at = 0.0
+# How each model family marks what to cache, by OpenRouter's tokenizer name.
+# Families left out cache on their own: Gemini caches implicitly for free and
+# OpenRouter passes it only the last marker, so a growing glossary would pay
+# to write the whole prefix again; Qwen gave inconsistent results in testing.
+CACHE_STYLE_BY_TOKENIZER = {"GPT": "openai", "Claude": "anthropic"}
+# How long a model's caching data from OpenRouter is reused, and how soon a
+# failed lookup is tried again.
+CACHE_INFO_TTL_SECONDS = 3600
+CACHE_INFO_RETRY_SECONDS = 60
+_cache_info: dict[str, tuple[float, dict[str, Any] | None]] = {}
+_cache_info_lock = threading.Lock()
+# Cached prompts are cut into chunks of this many lines; see apply_explicit_cache.
+CACHE_CHUNK_LINES = 32
 
 
 def openrouter_pricing_catalog() -> dict[str, dict[str, Any]]:
@@ -73,8 +86,19 @@ def codex_api_cost_estimates(by_model: dict[str, Any]) -> dict[str, float | None
     estimates: dict[str, float | None] = {}
     for model, bucket in codex_usage.items():
         prices = catalog.get(f"openai/{model}", {})
+        written = bucket.get("prompt_cache_write_tokens", 0)
+        misses = bucket["prompt_cache_miss_tokens"]
+        if not prices.get("input_cache_write"):
+            # No write price: writes cost the input rate.
+            written, misses = 0, misses + written
+        elif not written:
+            # Codex caches automatically, which on these models writes every
+            # uncached prompt token to the cache. When it does not report the
+            # writes, count every miss as one.
+            written, misses = misses, 0
         amounts = (
-            ("prompt", bucket["prompt_cache_miss_tokens"]),
+            ("prompt", misses),
+            ("input_cache_write", written),
             ("input_cache_read", bucket["prompt_cache_hit_tokens"]),
             ("completion", bucket["completion_tokens"]),
         )
@@ -99,7 +123,15 @@ def call_openrouter(
     output_schema: dict[str, Any] | None = None,
     reasoning_effort: str = "none",
     service_tier: str = "default",
+    cache_key: str = "",
+    cache_prefix: str | None = None,
 ) -> dict[str, Any]:
+    """Send one chat request.
+
+    cache_prefix asks for explicit prompt caching on models that support it:
+    the start of the system message to cache, or "" to cache nothing. None
+    leaves caching to the provider.
+    """
     if callable(provider):
         opener = provider
         provider = ""
@@ -134,7 +166,113 @@ def call_openrouter(
             "only": [provider],
             "allow_fallbacks": False,
         }
+    if cache_prefix is not None:
+        apply_explicit_cache(payload, cache_style(model, provider), cache_key, cache_prefix)
     return post_openrouter(api_key, model, payload, opener)
+
+
+def model_cache_info(model: str) -> dict[str, Any] | None:
+    """The model's tokenizer and endpoints from OpenRouter, or None when they
+    cannot be loaded. Cached; see CACHE_INFO_TTL_SECONDS."""
+    with _cache_info_lock:
+        expires, info = _cache_info.get(model, (0.0, None))
+        if time.monotonic() < expires:
+            return info
+    try:
+        encoded = urllib.parse.quote(model, safe="/")
+        with urllib.request.urlopen(f"https://openrouter.ai/api/v1/models/{encoded}/endpoints", timeout=10) as response:
+            data = json.load(response).get("data")
+        architecture = data.get("architecture") or {}
+        info = {"tokenizer": architecture.get("tokenizer") or "", "endpoints": endpoint_items({"data": data})}
+        ttl = CACHE_INFO_TTL_SECONDS
+    except (OSError, ValueError, AttributeError):
+        info, ttl = None, CACHE_INFO_RETRY_SECONDS
+    with _cache_info_lock:
+        _cache_info[model] = (time.monotonic() + ttl, info)
+    return info
+
+
+def cache_style(model: str, provider: str = "") -> str:
+    """How to mark a request's cached prefix: "openai" (explicit mode with
+    prompt_cache_breakpoint), "anthropic" (cache_control markers), or "" to
+    leave caching to the provider.
+
+    From OpenRouter's data: markers are used only when every endpoint the
+    request can reach (the pinned provider's, or all) bills cache writes and
+    none caches implicitly, and the model family is one that has been tested.
+    """
+    info = model_cache_info(model.strip())
+    if not info:
+        return ""
+    endpoints = [
+        endpoint
+        for endpoint in info["endpoints"]
+        if isinstance(endpoint, dict)
+        and (not provider or endpoint.get("tag") == provider or str(endpoint.get("tag", "")).startswith(f"{provider}/"))
+    ]
+    bills_writes = endpoints and all(
+        not endpoint.get("supports_implicit_caching")
+        and (price_value((endpoint.get("pricing") or {}).get("input_cache_write")) or 0) > 0
+        for endpoint in endpoints
+    )
+    return CACHE_STYLE_BY_TOKENIZER.get(info["tokenizer"], "") if bills_writes else ""
+
+
+def price_value(value: Any) -> float | None:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if math.isfinite(number) else None
+
+
+def apply_explicit_cache(
+    payload: dict[str, Any], style: str, cache_key: str, cache_prefix: str
+) -> None:
+    """Mark the system message's cache_prefix for caching.
+
+    Only the marked prefix is written, so the chapter text after it is not.
+    A request finds a cache entry only at a breakpoint of its own, and the
+    glossary grows at its end between chapters, so the prefix is cut into
+    chunks of CACHE_CHUNK_LINES lines. The cuts fall in the same places in
+    every request (OpenAI only matches a prefix sent in the same pieces), and
+    chunk ends carry breakpoints, so the next request reads the last chunk end
+    it shares with this one and writes only the rest. OpenAI marks every chunk:
+    in testing it missed a shared chunk end when only the last few were marked.
+    Claude allows four breakpoints and finds the last two full chunk ends.
+    """
+    if not style:
+        return
+    if style == "openai":
+        # Explicit mode: nothing unmarked is written, so "" caches nothing.
+        payload["prompt_cache_options"] = {"mode": "explicit"}
+        if cache_key:
+            payload["prompt_cache_key"] = cache_key
+    messages = payload["messages"]
+    if not cache_prefix or not messages or messages[0].get("role") != "system":
+        return
+    system = messages[0].get("content")
+    if not isinstance(system, str) or not system.startswith(cache_prefix):
+        return
+    lines = cache_prefix.splitlines(keepends=True)
+    chunks = ["".join(lines[start:start + CACHE_CHUNK_LINES]) for start in range(0, len(lines), CACHE_CHUNK_LINES)]
+    full = len(lines) // CACHE_CHUNK_LINES
+    if style == "openai":
+        marked = set(range(len(chunks)))
+    else:
+        marked = {full - 2, full - 1, len(chunks) - 1}
+    marker = (
+        {"prompt_cache_breakpoint": {"mode": "explicit"}}
+        if style == "openai"
+        else {"cache_control": {"type": "ephemeral"}}
+    )
+    blocks = [
+        {"type": "text", "text": chunk, **(marker if index in marked else {})}
+        for index, chunk in enumerate(chunks)
+    ]
+    if len(cache_prefix) < len(system):
+        blocks.append({"type": "text", "text": system[len(cache_prefix):]})
+    payload["messages"] = [{**messages[0], "content": blocks}, *messages[1:]]
 
 
 def openrouter_log_model(usage_model: str, payload: dict[str, Any]) -> str:

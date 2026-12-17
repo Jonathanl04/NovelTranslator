@@ -6,6 +6,7 @@ export { formatInteger };
 export const emptyUsageBucket: UsageBucket = {
   prompt_cache_hit_tokens: 0,
   prompt_cache_miss_tokens: 0,
+  prompt_cache_write_tokens: 0,
   prompt_tokens: 0,
   completion_tokens: 0,
   reasoning_tokens: 0,
@@ -25,6 +26,12 @@ export function UsageSummary({ usage }: { usage: UsageBucket }) {
         <span className="text-right tabular-nums">{formatInteger(usage.prompt_cache_hit_tokens)}</span>
         <span>Input miss</span>
         <span className="text-right tabular-nums">{formatInteger(usage.prompt_cache_miss_tokens)}</span>
+        {usage.prompt_cache_write_tokens ? (
+          <>
+            <span>Input cache write</span>
+            <span className="text-right tabular-nums">{formatInteger(usage.prompt_cache_write_tokens)}</span>
+          </>
+        ) : null}
         <span>Output</span>
         <span className="text-right tabular-nums">{formatInteger(usage.completion_tokens)}</span>
         <span>Reasoning</span>

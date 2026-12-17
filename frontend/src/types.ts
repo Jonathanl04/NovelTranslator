@@ -202,6 +202,8 @@ export type DownloadTranslateMode = "" | "full" | "only";
 export type UsageBucket = {
   prompt_cache_hit_tokens: number;
   prompt_cache_miss_tokens: number;
+  /** Prompt tokens written to the cache; not part of prompt_cache_miss_tokens. */
+  prompt_cache_write_tokens: number;
   prompt_tokens: number;
   completion_tokens: number;
   reasoning_tokens: number;

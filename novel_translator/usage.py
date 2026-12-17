@@ -8,6 +8,9 @@ from . import revision
 _empty_usage = {
     "prompt_cache_hit_tokens": 0,
     "prompt_cache_miss_tokens": 0,
+    # Prompt tokens written to the cache, billed above the input rate on some
+    # models. Counted apart from prompt_cache_miss_tokens.
+    "prompt_cache_write_tokens": 0,
     "prompt_tokens": 0,
     "completion_tokens": 0,
     "reasoning_tokens": 0,
@@ -36,8 +39,9 @@ def record_llm_usage(model: str, response: dict[str, Any]) -> None:
     details = usage.get("prompt_tokens_details")
     if not hit_tokens and isinstance(details, dict):
         hit_tokens = int_token(details.get("cached_tokens"))
+    write_tokens = int_token(details.get("cache_write_tokens")) if isinstance(details, dict) else 0
     if not miss_tokens:
-        miss_tokens = max(prompt_tokens - hit_tokens, 0)
+        miss_tokens = max(prompt_tokens - hit_tokens - write_tokens, 0)
 
     cost = usage_cost(usage)
 
@@ -45,6 +49,7 @@ def record_llm_usage(model: str, response: dict[str, Any]) -> None:
         bucket = _usage.setdefault(model, deepcopy(_empty_usage))
         bucket["prompt_cache_hit_tokens"] += hit_tokens
         bucket["prompt_cache_miss_tokens"] += miss_tokens
+        bucket["prompt_cache_write_tokens"] += write_tokens
         bucket["prompt_tokens"] += prompt_tokens
         bucket["completion_tokens"] += completion_tokens
         bucket["reasoning_tokens"] += reasoning_tokens

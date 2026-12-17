@@ -64,7 +64,7 @@ class FlexCapacityRetryTests(unittest.TestCase):
         self.assertEqual(len(calls), 4)
         self.assertEqual(self.waits, [30, 60, 120])
         # The tier still reaches the real sender on every attempt.
-        self.assertTrue(all(args[-1] == "flex" for args in calls))
+        self.assertTrue(all(args[11] == "flex" for args in calls))
 
     def test_flex_gives_up_after_the_wait_budget_without_outer_retries(self):
         with self.assertRaises(AppError) as error:

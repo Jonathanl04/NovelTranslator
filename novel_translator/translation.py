@@ -68,8 +68,14 @@ def configured_api_call(
     codex_fast_mode: bool = False,
     service_tier: str = "default",
     should_abort: Callable[[], bool] | None = None,
+    cache_prefix: str | None = None,
 ) -> dict[str, Any]:
-    """Send one request, waiting out a Flex capacity shortage before giving up."""
+    """Send one request, waiting out a Flex capacity shortage before giving up.
+
+    codex_cache_key also keys OpenRouter's prompt cache. cache_prefix is the
+    start of the system message to cache explicitly, "" for no caching, or
+    None to leave caching to the provider; see call_openrouter.
+    """
 
     def send() -> dict[str, Any]:
         return _configured_api_call(
@@ -85,6 +91,7 @@ def configured_api_call(
             reasoning_effort,
             codex_fast_mode,
             service_tier,
+            cache_prefix,
         )
 
     if service_tier != "flex" or backend != "openrouter" or call_api is not call_openrouter:
@@ -136,6 +143,7 @@ def _configured_api_call(
     reasoning_effort: str = "none",
     codex_fast_mode: bool = False,
     service_tier: str = "default",
+    cache_prefix: str | None = None,
 ) -> dict[str, Any]:
     if call_api is call_openrouter and backend == "codex":
         if output_schema is None:
@@ -157,6 +165,8 @@ def _configured_api_call(
             output_schema=output_schema,
             reasoning_effort=reasoning_effort,
             service_tier=service_tier,
+            cache_key=codex_cache_key,
+            cache_prefix=cache_prefix,
         )
     if call_api is call_openrouter:
         return call_api(
@@ -166,6 +176,8 @@ def _configured_api_call(
             output_schema=output_schema,
             reasoning_effort=reasoning_effort,
             service_tier=service_tier,
+            cache_key=codex_cache_key,
+            cache_prefix=cache_prefix,
         )
     return call_api(api_key, model, messages)
 
@@ -336,6 +348,10 @@ def _populate_glossary_for_chapter(
                     config["codex_fast_mode"],
                     config.get("glossary_service_tier", "default"),
                     should_abort=should_abort,
+                    # Cache the rules and glossary, not the chapter. The
+                    # glossary only grows at its end between chapters, so
+                    # each request reads the one before it.
+                    cache_prefix=messages[0]["content"],
                 )
             except AppError as exc:
                 # A cut-off stream is sent again, like a translation request.
@@ -491,6 +507,9 @@ def _translate_chapter(
                     config["codex_fast_mode"],
                     config.get("translation_service_tier", "default"),
                     should_abort=should_abort,
+                    # The glossary here holds only this chapter's terms, so
+                    # no prefix repeats and a cache write would never be read.
+                    cache_prefix="",
                 )
             except AppError as exc:
                 if not is_retryable_translation_request_error(exc) or retry_index == TRANSLATION_JSON_RETRIES:

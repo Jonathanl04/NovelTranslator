@@ -6,6 +6,10 @@ When this model, or this exact provider, has history of its own, that history
 is used; otherwise the estimate falls back to every model's history, which
 ranks providers correctly but can be off in absolute terms because tokenizers
 differ.
+
+Prices can carry overrides: time-of-day windows, and long-prompt rates that
+apply only from a minimum prompt size. A long-prompt rate is applied to a step
+only when that step's average request reaches the minimum.
 """
 
 from __future__ import annotations
@@ -74,7 +78,7 @@ def provider_costs(
                 "prices": prices,
                 "price_note": price_note(pricing),
                 "price_override_now": prices != current_prices({**pricing, "overrides": []}, now),
-                "cost_per_chapter": chapter_cost(mix, prices),
+                "cost_per_chapter": chapter_cost(mix, pricing, now),
                 "cost_range": cost_range(mix, pricing, now),
                 "estimate_source": "provider" if mix is own else source,
                 "provider_chapters": own["chapters"],
@@ -146,62 +150,97 @@ def token_mix(entries: list[dict[str, Any]]) -> dict[str, Any]:
         window = entries
     chapters = count_chapters(window)
     per_chapter: dict[str, dict[str, float]] = {}
+    prompt_per_request: dict[str, float] = {}
     hit_total = prompt_total = 0
     for workload in WORKLOAD_EVENTS.values():
-        totals = {"uncached": 0, "cached": 0, "completion": 0}
+        # "uncached" counts every prompt token not read from the cache. Of
+        # those, "written" were reported as cache writes and "write_unknown"
+        # came from entries that do not say either way.
+        totals = {"uncached": 0, "cached": 0, "completion": 0, "written": 0, "write_unknown": 0}
+        requests = workload_prompt = 0
         for entry in window:
             if WORKLOAD_EVENTS[entry["event"]] != workload:
                 continue
             prompt = max(entry.get("prompt_tokens") or 0, 0)
             cached = min(max(entry.get("cached_tokens") or 0, 0), prompt)
-            totals["uncached"] += prompt - cached
+            uncached = prompt - cached
+            totals["uncached"] += uncached
             totals["cached"] += cached
             totals["completion"] += max(entry.get("completion_tokens") or 0, 0)
+            written = entry.get("cache_write_tokens")
+            if isinstance(written, int):
+                totals["written"] += min(max(written, 0), uncached)
+            else:
+                totals["write_unknown"] += uncached
+            requests += max(entry.get("requests") or 1, 1)
+            workload_prompt += prompt
             hit_total += cached
             prompt_total += prompt
         per_chapter[workload] = {key: value / chapters if chapters else 0.0 for key, value in totals.items()}
+        prompt_per_request[workload] = workload_prompt / requests if requests else 0.0
     return {
         "chapters": chapters,
         "per_chapter": per_chapter,
+        "prompt_per_request": prompt_per_request,
         "cache_hit_rate": hit_total / prompt_total if prompt_total else None,
     }
 
 
-def chapter_cost(mix: dict[str, Any], prices: dict[str, float | None]) -> float | None:
-    if not mix["chapters"] or prices["prompt"] is None or prices["completion"] is None:
+def chapter_cost(mix: dict[str, Any], pricing: dict[str, Any], now: datetime) -> float | None:
+    if not mix["chapters"]:
         return None
-    cache_read = prices["cache_read"] if prices["cache_read"] is not None else prices["prompt"]
-    # Providers that bill cache writes charge them on the new part of the prompt,
-    # so uncached tokens cost the higher of the two rates. This errs high.
-    uncached = max(prices["prompt"], prices["cache_write"] or 0.0)
-    return sum(
-        tokens["uncached"] * uncached + tokens["cached"] * cache_read + tokens["completion"] * prices["completion"]
-        for tokens in mix["per_chapter"].values()
-    )
+    total = 0.0
+    for workload, tokens in mix["per_chapter"].items():
+        prices = current_prices(pricing, now, mix.get("prompt_per_request", {}).get(workload, 0.0))
+        if prices["prompt"] is None or prices["completion"] is None:
+            return None
+        cache_read = prices["cache_read"] if prices["cache_read"] is not None else prices["prompt"]
+        cache_write = prices["cache_write"] if prices["cache_write"] is not None else prices["prompt"]
+        written = tokens.get("written", 0.0)
+        # Tokens whose write status was not reported may have been written, so
+        # they cost the higher of the two rates. This errs high.
+        unknown = tokens.get("write_unknown", tokens["uncached"] - written)
+        plain = max(tokens["uncached"] - written - unknown, 0.0)
+        total += (
+            plain * prices["prompt"]
+            + written * cache_write
+            + unknown * max(prices["prompt"], cache_write)
+            + tokens["cached"] * cache_read
+            + tokens["completion"] * prices["completion"]
+        )
+    return total
 
 
 def cost_range(mix: dict[str, Any], pricing: dict[str, Any], now: datetime) -> list[float] | None:
     """[cheapest, dearest] cost per chapter across the usual price and every
     time-of-day override, or None when the price never changes."""
-    schedules = [{**pricing, "overrides": []}] + [
-        {**pricing, **item, "overrides": []}
-        for item in pricing.get("overrides") or []
-        if isinstance(item, dict)
+    overrides = [item for item in pricing.get("overrides") or [] if isinstance(item, dict)]
+    size_overrides = [item for item in overrides if min_prompt_tokens(item) is not None]
+    # The usual price keeps its long-prompt rates; each time-of-day price is
+    # priced as if it were in effect all the time.
+    schedules = [{**pricing, "overrides": size_overrides}] + [
+        {**pricing, **item, "overrides": []} for item in overrides if min_prompt_tokens(item) is None
     ]
     costs = [
         cost
         for schedule in schedules
-        if (cost := chapter_cost(mix, current_prices(schedule, now))) is not None
+        if (cost := chapter_cost(mix, schedule, now)) is not None
     ]
     if not costs or math.isclose(min(costs), max(costs)):
         return None
     return [min(costs), max(costs)]
 
 
-def current_prices(pricing: dict[str, Any], now: datetime) -> dict[str, float | None]:
-    """Per-token prices in effect now, applying the first matching time-of-day override."""
+def current_prices(pricing: dict[str, Any], now: datetime, prompt_tokens: float = 0.0) -> dict[str, float | None]:
+    """Per-token prices in effect now for a request of prompt_tokens, applying
+    the first matching override. Without a prompt size, long-prompt rates are
+    left out: they are not the usual price."""
     active = next(
-        (item for item in pricing.get("overrides") or [] if isinstance(item, dict) and override_active(item, now)),
+        (
+            item
+            for item in pricing.get("overrides") or []
+            if isinstance(item, dict) and override_active(item, now, prompt_tokens)
+        ),
         {},
     )
     merged = {**pricing, **active}
@@ -221,7 +260,16 @@ def price(value: Any) -> float | None:
     return number if math.isfinite(number) and number >= 0 else None
 
 
-def override_active(override: dict[str, Any], now: datetime) -> bool:
+def min_prompt_tokens(override: dict[str, Any]) -> float | None:
+    """The prompt size from which a long-prompt rate applies, or None for other overrides."""
+    value = price(override.get("min_prompt_tokens"))
+    return value if value else None
+
+
+def override_active(override: dict[str, Any], now: datetime, prompt_tokens: float = 0.0) -> bool:
+    minimum = min_prompt_tokens(override)
+    if minimum is not None and prompt_tokens < minimum:
+        return False
     days = override.get("utc_days")
     if isinstance(days, list) and days and DAY_NAMES[now.weekday()] not in days:
         return False
@@ -246,13 +294,21 @@ def price_note(pricing: dict[str, Any]) -> str:
         override = price(item.get("completion"))
         if override is None or math.isclose(override, base):
             continue
-        key = (f"{override / base:.2g}×", override_days(item))
+        minimum = min_prompt_tokens(item)
+        days = override_days(item)
+        if minimum is not None:
+            days = " ".join(part for part in (f"prompts ≥{format_tokens(minimum)}", days) if part)
+        key = (f"{override / base:.2g}×", days)
         groups.setdefault(key, []).append(override_hours(item))
     return "; ".join(
         " ".join(part for part in (ratio, days, ", ".join(hour for hour in hours if hour)) if part)
         + (" UTC" if any(hours) else "")
         for (ratio, days), hours in groups.items()
     )
+
+
+def format_tokens(count: float) -> str:
+    return f"{count / 1000:g}K" if count >= 1000 else f"{count:g}"
 
 
 def override_days(override: dict[str, Any]) -> str:
