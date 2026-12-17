@@ -119,8 +119,9 @@ class FrontendRegressionTests(unittest.TestCase):
         self.page.locator("#glossary-strategy-settings").click()
         self.page.get_by_role("option", name="Recent 100 chapters").click()
         self.wait_until(lambda: len(self.held) == 1)
-        self.page.locator("#translation-reasoning-settings").click()
-        self.page.get_by_role("option", name="Low", exact=True).click()
+        self.page.get_by_role("radiogroup", name="Translation reasoning").get_by_role(
+            "radio", name="Low", exact=True
+        ).click()
         self.page.wait_for_timeout(200)
         self.assertEqual(len(self.saves), 1, "Second save must wait for the first")
         self.hold_settings = False

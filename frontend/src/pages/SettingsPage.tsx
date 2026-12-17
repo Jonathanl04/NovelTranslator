@@ -1,13 +1,35 @@
-import { KeyRound, Loader2, LogIn, LogOut, Plus, RefreshCw, Save, Settings, Smartphone, Trash2, WalletCards } from "lucide-react";
-import { Fragment, useEffect, useState } from "react";
+import {
+  BookText,
+  Check,
+  KeyRound,
+  Languages,
+  Layers,
+  ListOrdered,
+  Loader2,
+  LogIn,
+  LogOut,
+  Plus,
+  RefreshCw,
+  Save,
+  Search,
+  Settings,
+  Smartphone,
+  Trash2,
+  WalletCards,
+} from "lucide-react";
+import { Fragment, useEffect, useState, type ReactNode } from "react";
 import { api } from "@/api";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import {
   Select,
   SelectContent,
+  SelectGroup,
   SelectItem,
+  SelectLabel,
+  SelectSeparator,
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
@@ -69,11 +91,6 @@ export function SettingsPage({
   onSaveConfig: (patch?: Partial<Config>) => void | Promise<void>;
   onResetUsage: () => void;
 }) {
-  const [newModel, setNewModel] = useState("");
-  const [newProvider, setNewProvider] = useState("");
-  const [newProviders, setNewProviders] = useState<OpenRouterProvider[]>([]);
-  const [loadingProviders, setLoadingProviders] = useState(false);
-  const [providerError, setProviderError] = useState("");
   const [codexAuth, setCodexAuth] = useState<CodexAuth | null>(null);
   const [codexModels, setCodexModels] = useState<CodexModels | null>(null);
   const [codexUsage, setCodexUsage] = useState<CodexRemainingUsage | null>(null);
@@ -177,80 +194,33 @@ export function SettingsPage({
     finally { setCodexBusy(false); }
   }
 
-  async function loadProviders() {
-    if (!newModel.trim()) {
-      setProviderError("Enter a model before loading providers.");
-      return;
-    }
-    setProviderError("");
-    setLoadingProviders(true);
-    try {
-      const nextProviders = await api.openrouterProviders(newModel.trim());
-      setNewProviders(nextProviders);
-      if (nextProviders.length === 1) {
-        setNewProvider(nextProviders[0].provider);
-      }
-      if (nextProviders.length === 0) {
-        setProviderError("No providers returned for that model.");
-      }
-    } catch (caught) {
-      setProviderError(caught instanceof Error ? caught.message : String(caught));
-    } finally {
-      setLoadingProviders(false);
-    }
-  }
-
-  function addCurrentModel() {
-    const model = newModel.trim();
-    const provider = newProvider.trim();
-    if (!model || !provider) return;
-    const added_models = mergeModels(config.added_models, { model, provider });
+  function addModel(model: AddedModel) {
+    const added_models = mergeModels(config.added_models, model);
     onConfigChange({ added_models });
     onSaveConfig({ added_models });
-    setNewModel("");
-    setNewProvider("");
-    setNewProviders([]);
   }
 
-  function selectModel(kind: "glossary" | "translation", indexValue: string) {
-    const selected = modelChoices(config)[Number(indexValue)];
-    if (!selected) return;
-    const patch =
-      kind === "glossary"
-        ? { glossary_model: selected.model, glossary_provider: selected.provider }
-        : { translation_model: selected.model, translation_provider: selected.provider };
-    onConfigChange(patch);
-    onSaveConfig(patch);
-  }
-
-  async function selectBackend(kind: "glossary" | "translation", backend: LlmBackend) {
-    const backendKey = `${kind}_backend` as const;
-    const codexModelKey = `codex_${kind}_model` as const;
-    const patch: Partial<Config> = { [backendKey]: backend };
-    if (backend === "codex" && !config[codexModelKey]) {
-      const selected = codexModels?.models.find((model) => model.is_default) ?? codexModels?.models[0];
-      if (!selected) return;
-      patch[codexModelKey] = selected.id;
-    }
+  async function selectWorkloadModel(kind: Workload, choice: ModelChoice) {
+    const patch: Partial<Config> =
+      choice.backend === "openrouter"
+        ? {
+            [`${kind}_backend`]: "openrouter",
+            [`${kind}_model`]: choice.model.model,
+            [`${kind}_provider`]: choice.model.provider,
+          }
+        : { [`${kind}_backend`]: "codex", [`codex_${kind}_model`]: choice.id };
     onConfigChange(patch);
     await onSaveConfig(patch);
   }
 
-  async function selectCodexModel(kind: "glossary" | "translation", model: string) {
-    const key = `codex_${kind}_model` as const;
-    const patch: Partial<Config> = { [key]: model };
-    onConfigChange(patch);
-    await onSaveConfig(patch);
-  }
-
-  async function selectReasoning(kind: "glossary" | "translation", effort: ReasoningEffort) {
+  async function selectReasoning(kind: Workload, effort: ReasoningEffort) {
     const key = `${kind}_reasoning_effort` as const;
     const patch: Partial<Config> = { [key]: effort };
     onConfigChange(patch);
     await onSaveConfig(patch);
   }
 
-  async function selectServiceTier(kind: "glossary" | "translation", tier: ServiceTier) {
+  async function selectServiceTier(kind: Workload, tier: ServiceTier) {
     const key = `${kind}_service_tier` as const;
     const patch: Partial<Config> = { [key]: tier };
     onConfigChange(patch);
@@ -287,55 +257,78 @@ export function SettingsPage({
     onSaveConfig({ added_models });
   }
 
+  const codexSignedIn = Boolean(codexAuth?.signed_in);
+  const choices = modelChoices(config);
+
+  function workloadProps(kind: Workload) {
+    return {
+      kind,
+      backend: config[`${kind}_backend`],
+      model: config[`${kind}_model`],
+      provider: config[`${kind}_provider`],
+      codexModel: config[`codex_${kind}_model`],
+      reasoningEffort: config[`${kind}_reasoning_effort`],
+      serviceTier: config[`${kind}_service_tier`],
+      choices,
+      codexModels,
+      codexSignedIn,
+      onSelect: (choice: ModelChoice) => selectWorkloadModel(kind, choice),
+      onReasoningChange: (effort: ReasoningEffort) => selectReasoning(kind, effort),
+      onServiceTierChange: (tier: ServiceTier) => selectServiceTier(kind, tier),
+    };
+  }
+
   return (
     <Page className="grid max-w-4xl gap-4">
-        {saving && <p role="status" className="text-sm text-muted-foreground">Saving settings...</p>}
         {saveError && (
           <div role="alert" className="flex flex-wrap items-center gap-3 rounded-lg border border-destructive p-3 text-sm">
             <p className="min-w-0 flex-1 break-words text-destructive">{saveError}</p>
             <Button type="button" variant="outline" disabled={saving} onClick={() => onSaveConfig()}>Retry saving</Button>
           </div>
         )}
-        <div className="mb-2">
-          <h1 className="text-2xl font-semibold tracking-tight">Settings</h1>
-          <p className="mt-1 text-sm text-muted-foreground">API key, models, and token usage.</p>
+        <div className="mb-2 flex flex-wrap items-end justify-between gap-2">
+          <div>
+            <h1 className="text-2xl font-semibold tracking-tight">Settings</h1>
+            <p className="mt-1 text-sm text-muted-foreground">Connections, models, bulk translation, and usage.</p>
+          </div>
+          {saving && <p role="status" className="text-sm text-muted-foreground">Saving settings...</p>}
         </div>
 
-        <section className="grid gap-3 rounded-xl border bg-card p-4">
-          <div className="flex items-center gap-2">
-            <KeyRound className="size-4 text-muted-foreground" />
-            <h3 className="text-sm font-semibold">API keys</h3>
-          </div>
+        <SettingsSection icon={<KeyRound />} title="Connections">
           <div className="grid gap-1.5">
             <Label htmlFor="openrouter-api-key">OpenRouter API key</Label>
-            <Input
-              id="openrouter-api-key"
-              type="password"
-              value={openrouterApiKey}
-              placeholder={config.has_openrouter_api_key ? config.openrouter_api_key_mask : ""}
-              autoComplete="off"
-              onChange={(event) => onOpenrouterApiKeyChange(event.target.value)}
-            />
+            <div className="flex gap-2">
+              <Input
+                id="openrouter-api-key"
+                type="password"
+                value={openrouterApiKey}
+                placeholder={config.has_openrouter_api_key ? config.openrouter_api_key_mask : "sk-or-..."}
+                autoComplete="off"
+                onChange={(event) => onOpenrouterApiKeyChange(event.target.value)}
+              />
+              <Button type="button" onClick={() => onSaveConfig()} disabled={!openrouterApiKey.trim()}>
+                <Save />
+                Save key
+              </Button>
+            </div>
+            <p className="text-xs text-muted-foreground">
+              {config.has_openrouter_api_key ? "A key is saved. Enter a new one to replace it." : "No key saved yet."}
+            </p>
           </div>
-          <div>
-            <Button type="button" onClick={() => onSaveConfig()}>
-              <Save />
-              Save API Key
-            </Button>
-          </div>
-          <div className="mt-1 grid gap-2 border-t pt-3">
+
+          <div className="grid gap-3 border-t pt-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <div className="text-sm font-medium">ChatGPT account for Codex</div>
                 <div className="text-xs text-muted-foreground">
-                  {codexAuth?.signed_in
-                    ? `${codexAuth.account?.email || "Connected"} · ${codexAuth.account?.plan || "Codex"}`
+                  {codexSignedIn
+                    ? `${codexAuth?.account?.email || "Connected"} · ${codexAuth?.account?.plan || "Codex"}`
                     : codexAuth?.status === "pending"
                       ? "Waiting for browser sign-in…"
-                      : "Not connected"}
+                      : "Not connected. Uses your ChatGPT plan's Codex limits, not OpenAI API credits."}
                 </div>
               </div>
-              {codexAuth?.signed_in ? (
+              {codexSignedIn ? (
                 <Button type="button" variant="outline" onClick={logoutCodex} disabled={codexBusy}>
                   <LogOut /> Sign out
                 </Button>
@@ -347,17 +340,17 @@ export function SettingsPage({
                   </Button>
                   <Button type="button" variant="outline" onClick={() => loginCodex(true)} disabled={codexBusy || codexAuth?.status === "pending"}>
                     {codexBusy || codexAuth?.status === "pending" ? <Loader2 className="animate-spin" /> : <Smartphone />}
-                    Sign in with device code
+                    Use device code
                   </Button>
                 </div>
               )}
             </div>
-            <p className="text-xs text-muted-foreground">
-              Uses Codex subscription limits, not general OpenAI API credits. Credentials remain in Codex's user store.
-              The ChatGPT button opens a browser popup that redirects to localhost, so it only works when this app is
-              open on the same machine you're signing in from. If you access this app over a domain or from another
-              device, use the device code instead — it works from any browser, anywhere.
-            </p>
+            {!codexSignedIn ? (
+              <p className="text-xs text-muted-foreground">
+                Sign in with ChatGPT only works when this app is open on the machine you sign in from. Over a
+                domain or from another device, use the device code.
+              </p>
+            ) : null}
             {deviceCode ? (
               <div className="rounded-md border bg-muted/40 p-3 text-sm">
                 <p>
@@ -370,215 +363,122 @@ export function SettingsPage({
                 <p className="mt-1 text-lg font-mono font-semibold tracking-wider">{deviceCode.userCode}</p>
               </div>
             ) : null}
-            {codexError || codexAuth?.error ? <p className="text-xs text-destructive">{codexError || codexAuth?.error}</p> : null}
-          </div>
-        </section>
-
-        <section className="grid gap-3 rounded-xl border bg-card p-4">
-          <div className="flex items-center gap-2">
-            <Settings className="size-4 text-muted-foreground" />
-            <h3 className="text-sm font-semibold">Models</h3>
-          </div>
-          {codexAuth?.signed_in ? (
-            <>
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border p-2 text-xs">
-                <span className="text-muted-foreground">
-                  {codexModels?.models.length ?? 0} Codex models
-                  {codexModels?.fetched_at ? ` · refreshed ${formatTime(codexModels.fetched_at)}` : ""}
-                  {codexModels?.stale ? " · stale" : ""}
-                </span>
-                <Button type="button" variant="outline" size="sm" onClick={refreshCodexModels} disabled={codexBusy}>
-                  <RefreshCw className={codexBusy ? "animate-spin" : ""} /> Refresh models
-                </Button>
-                {codexModels?.error ? <p className="w-full text-destructive">{codexModels.error}</p> : null}
-              </div>
-              <label htmlFor="codex-fast-mode-settings" className="flex items-start gap-3 rounded-md border p-3">
-                <input
+            {codexSignedIn ? (
+              <div className="grid gap-2">
+                <ToggleRow
                   id="codex-fast-mode-settings"
-                  type="checkbox"
-                  className="mt-0.5 size-4 accent-foreground"
+                  title="Fast mode"
+                  description="Supported Codex models run about 1.5× faster and use more ChatGPT credits."
                   checked={config.codex_fast_mode}
-                  onChange={(event) => void toggleCodexFastMode(event.target.checked)}
+                  onChange={(checked) => void toggleCodexFastMode(checked)}
                 />
-                <span className="grid gap-0.5">
-                  <span className="text-sm font-medium">Fast mode</span>
-                  <span className="text-xs text-muted-foreground">
-                    Supported Codex models run about 1.5× faster and consume more ChatGPT credits.
-                  </span>
-                </span>
-              </label>
-              <label htmlFor="codex-limit-wait-settings" className="flex items-start gap-3 rounded-md border p-3">
-                <input
+                <ToggleRow
                   id="codex-limit-wait-settings"
-                  type="checkbox"
-                  className="mt-0.5 size-4 accent-foreground"
+                  title="Wait for usage limit reset"
+                  description="When a usage limit runs out during bulk translation, pause and resume once it resets instead of failing."
                   checked={config.codex_wait_for_limit_reset}
-                  onChange={(event) => void toggleCodexLimitWait(event.target.checked)}
+                  onChange={(checked) => void toggleCodexLimitWait(checked)}
                 />
-                <span className="grid gap-0.5">
-                  <span className="text-sm font-medium">Wait for usage limit reset</span>
-                  <span className="text-xs text-muted-foreground">
-                    When a ChatGPT usage limit runs out during bulk translation, pause the queue and resume
-                    automatically once it resets instead of stopping with a failure.
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+                  <span>
+                    {codexModels?.models.length ?? 0} Codex models
+                    {codexModels?.fetched_at ? ` · refreshed ${formatTime(codexModels.fetched_at)}` : ""}
+                    {codexModels?.stale ? " · stale" : ""}
                   </span>
-                </span>
-              </label>
-            </>
-          ) : null}
-          <div className="grid gap-3 md:grid-cols-2">
-            <WorkloadModelEditor
-              kind="glossary"
-              title="Glossary model"
-              backend={config.glossary_backend}
-              model={config.glossary_model}
-              provider={config.glossary_provider}
-              choices={modelChoices(config)}
-              codexModel={config.codex_glossary_model}
-              codexModels={codexModels}
-              codexSignedIn={Boolean(codexAuth?.signed_in)}
-              reasoningEffort={config.glossary_reasoning_effort}
-              serviceTier={config.glossary_service_tier}
-              onBackendChange={(backend) => selectBackend("glossary", backend)}
-              onSelectCodexModel={(model) => selectCodexModel("glossary", model)}
-              onSelectModel={(index) => selectModel("glossary", index)}
-              onReasoningChange={(effort) => selectReasoning("glossary", effort)}
-              onServiceTierChange={(tier) => selectServiceTier("glossary", tier)}
-            />
-            <WorkloadModelEditor
-              kind="translation"
-              title="Translation model"
-              backend={config.translation_backend}
-              model={config.translation_model}
-              provider={config.translation_provider}
-              choices={modelChoices(config)}
-              codexModel={config.codex_translation_model}
-              codexModels={codexModels}
-              codexSignedIn={Boolean(codexAuth?.signed_in)}
-              reasoningEffort={config.translation_reasoning_effort}
-              serviceTier={config.translation_service_tier}
-              onBackendChange={(backend) => selectBackend("translation", backend)}
-              onSelectCodexModel={(model) => selectCodexModel("translation", model)}
-              onSelectModel={(index) => selectModel("translation", index)}
-              onReasoningChange={(effort) => selectReasoning("translation", effort)}
-              onServiceTierChange={(tier) => selectServiceTier("translation", tier)}
-            />
-          </div>
-          <section className="grid gap-3 rounded-md border p-3">
-            <div className="text-sm font-semibold">Add model</div>
-            <div className="grid gap-3 md:grid-cols-[1fr_auto_auto] md:items-end">
-              <div className="grid gap-1.5">
-                <Label htmlFor="new-model-settings">Model ID</Label>
-                <Input
-                  id="new-model-settings"
-                  value={newModel}
-                  placeholder="provider/model-name"
-                  autoComplete="off"
-                  onChange={(event) => {
-                    setNewModel(event.target.value);
-                    setNewProvider("");
-                    setNewProviders([]);
-                  }}
-                />
-              </div>
-              <Button type="button" variant="outline" onClick={loadProviders} disabled={loadingProviders || !newModel.trim()}>
-                {loadingProviders ? <Loader2 className="animate-spin" /> : <Settings />}
-                Load providers
-              </Button>
-              <Button type="button" variant="outline" onClick={addCurrentModel} disabled={!newModel.trim() || !newProvider.trim()}>
-                <Plus />
-                Add model
-              </Button>
-            </div>
-            {newProviders.length > 0 ? (
-              <div className="grid gap-1.5">
-                <Label htmlFor="new-model-provider-settings">Provider</Label>
-                <Select value={newProvider} onValueChange={setNewProvider}>
-                  <SelectTrigger id="new-model-provider-settings" className="w-full bg-background">
-                    <SelectValue placeholder="Select provider" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {newProviders.map((item) => (
-                      <SelectItem key={item.provider} value={item.provider}>
-                        {item.provider}
-                        {item.service_tiers.length > 0
-                          ? ` · ${item.service_tiers.map((tier) => SERVICE_TIER_NAMES[tier]).join(", ")}`
-                          : ""}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
+                  <Button type="button" variant="ghost" size="sm" onClick={refreshCodexModels} disabled={codexBusy}>
+                    <RefreshCw className={codexBusy ? "animate-spin" : ""} /> Refresh models
+                  </Button>
+                </div>
+                {codexModels?.error ? <p className="text-xs text-destructive">{codexModels.error}</p> : null}
               </div>
             ) : null}
-          </section>
-          {providerError ? <p className="text-xs text-destructive">{providerError}</p> : null}
-          <section className="grid gap-1.5 rounded-md border p-3">
-            <Label htmlFor="glossary-strategy-settings">Glossary context strategy</Label>
-            <Select
-              value={config.glossary_strategy}
-              onValueChange={(value) => selectGlossaryStrategy(value as GlossaryStrategy)}
-            >
-              <SelectTrigger id="glossary-strategy-settings" className="w-full bg-background">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="full">Full glossary</SelectItem>
-                <SelectItem value="rolling">Recent 100 chapters</SelectItem>
-              </SelectContent>
-            </Select>
-            <p className="text-xs text-muted-foreground">
-              Recent mode freezes terms seen in the previous 100 chapters, applies banked updates
-              and rebuilds every 50 translated chapters, and appends exact returning terms.
-            </p>
-          </section>
-          <section className="grid gap-1.5 rounded-md border p-3">
-            <Label htmlFor="translation-concurrency-settings">Concurrent requests</Label>
-            <Select
-              value={String(config.translation_concurrency)}
-              onValueChange={(value) => selectTranslationConcurrency(Number(value))}
-            >
-              <SelectTrigger id="translation-concurrency-settings" className="w-full bg-background">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {[1, 2, 3, 4, 5, 6, 7, 8].map((value) => (
-                  <SelectItem key={value} value={String(value)}>
-                    {value === 4 ? "4 (default)" : String(value)}
-                  </SelectItem>
-                ))}
-                <SelectItem value="0">No limit</SelectItem>
-              </SelectContent>
-            </Select>
-            <p className="text-xs text-muted-foreground">
-              {config.translation_concurrency === 0
-                ? "Bulk translation runs glossary steps in chapter order and starts each chapter's translation as soon as its glossary step is done, however many are already running. Pairs well with a Flex translation tier. Provider rate limits still apply."
-                : "Bulk translation runs glossary steps in chapter order and translates up to this many chapters at once."}
-            </p>
-          </section>
-          {config.added_models.length > 0 ? (
-            <div className="grid gap-2">
-              <Label>Added models</Label>
-              <div className="grid gap-1.5">
-                {config.added_models.map((model, index) => (
-                  <div key={`${model.provider}:${model.model}`} className="flex min-w-0 items-center gap-2 rounded-md border p-2 text-xs">
-                    <span className="min-w-0 flex-1 truncate font-medium">{modelLabel(model)}</span>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon-sm"
-                      onClick={() => removeAddedModel(index)}
-                      aria-label={`Remove ${modelLabel(model)}`}
-                      title="Remove model"
-                    >
-                      <Trash2 />
-                    </Button>
-                  </div>
-                ))}
-              </div>
-            </div>
-          ) : null}
-        </section>
+            {codexError || codexAuth?.error ? <p className="text-xs text-destructive">{codexError || codexAuth?.error}</p> : null}
+          </div>
+        </SettingsSection>
 
-        {codexAuth?.signed_in ? (
+        <SettingsSection
+          icon={<Settings />}
+          title="Models"
+          description="Each chapter first updates the glossary, then translates with it. Each step can use its own model."
+        >
+          <div className="grid gap-3 md:grid-cols-2">
+            <WorkloadCard
+              {...workloadProps("glossary")}
+              title="Glossary"
+              icon={<BookText />}
+              description="Finds names and terms in each chapter."
+            />
+            <WorkloadCard
+              {...workloadProps("translation")}
+              title="Translation"
+              icon={<Languages />}
+              description="Writes the English chapter."
+            />
+          </div>
+        </SettingsSection>
+
+        <SettingsSection
+          icon={<Layers />}
+          title="OpenRouter models"
+          description="Models added here can be picked for either step above."
+        >
+          <ModelLibrary
+            models={config.added_models}
+            onAdd={addModel}
+            onRemove={removeAddedModel}
+          />
+        </SettingsSection>
+
+        <SettingsSection icon={<ListOrdered />} title="Bulk translation">
+          <div className="grid gap-4 md:grid-cols-2">
+            <div className="grid content-start gap-1.5">
+              <Label htmlFor="glossary-strategy-settings">Glossary context</Label>
+              <Select
+                value={config.glossary_strategy}
+                onValueChange={(value) => selectGlossaryStrategy(value as GlossaryStrategy)}
+              >
+                <SelectTrigger id="glossary-strategy-settings" className="w-full bg-background">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="full">Full glossary</SelectItem>
+                  <SelectItem value="rolling">Recent 100 chapters</SelectItem>
+                </SelectContent>
+              </Select>
+              <p className="text-xs text-muted-foreground">
+                {config.glossary_strategy === "rolling"
+                  ? "Sends terms seen in the previous 100 chapters, plus exact returning terms. Rebuilt every 50 chapters."
+                  : "Sends the whole glossary with every request."}
+              </p>
+            </div>
+            <div className="grid content-start gap-1.5">
+              <Label htmlFor="translation-concurrency-settings">Chapters translating at once</Label>
+              <Select
+                value={String(config.translation_concurrency)}
+                onValueChange={(value) => selectTranslationConcurrency(Number(value))}
+              >
+                <SelectTrigger id="translation-concurrency-settings" className="w-full bg-background">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {[1, 2, 3, 4, 5, 6, 7, 8].map((value) => (
+                    <SelectItem key={value} value={String(value)}>
+                      {value === 4 ? "4 (default)" : String(value)}
+                    </SelectItem>
+                  ))}
+                  <SelectItem value="0">No limit</SelectItem>
+                </SelectContent>
+              </Select>
+              <p className="text-xs text-muted-foreground">
+                {config.translation_concurrency === 0
+                  ? "Each chapter starts translating as soon as its glossary step is done. Pairs well with Flex."
+                  : "Glossary steps run one at a time in chapter order; translations overlap up to this many."}
+              </p>
+            </div>
+          </div>
+        </SettingsSection>
+
+        {codexSignedIn ? (
           <CodexUsageCard usage={codexUsage} busy={codexBusy} onRefresh={refreshCodexUsage} />
         ) : null}
 
@@ -642,9 +542,113 @@ function CodexApiEstimate({
   );
 }
 
-function WorkloadModelEditor({
+type Workload = "glossary" | "translation";
+type ModelChoice = { backend: "openrouter"; model: AddedModel } | { backend: "codex"; id: string };
+
+function SettingsSection({
+  icon,
+  title,
+  description,
+  children,
+}: {
+  icon: ReactNode;
+  title: string;
+  description?: string;
+  children: ReactNode;
+}) {
+  return (
+    <section className="grid gap-4 rounded-xl border bg-card p-4">
+      <div className="grid gap-0.5">
+        <div className="flex items-center gap-2 [&_svg]:size-4 [&_svg]:text-muted-foreground">
+          {icon}
+          <h3 className="text-sm font-semibold">{title}</h3>
+        </div>
+        {description ? <p className="text-xs text-muted-foreground">{description}</p> : null}
+      </div>
+      {children}
+    </section>
+  );
+}
+
+function ToggleRow({
+  id,
+  title,
+  description,
+  checked,
+  onChange,
+}: {
+  id: string;
+  title: string;
+  description: string;
+  checked: boolean;
+  onChange: (checked: boolean) => void;
+}) {
+  return (
+    <label htmlFor={id} className="flex cursor-pointer items-start gap-3 rounded-md border p-3 hover:bg-muted/40">
+      <input
+        id={id}
+        type="checkbox"
+        className="mt-0.5 size-4 accent-foreground"
+        checked={checked}
+        onChange={(event) => onChange(event.target.checked)}
+      />
+      <span className="grid gap-0.5">
+        <span className="text-sm font-medium">{title}</span>
+        <span className="text-xs text-muted-foreground">{description}</span>
+      </span>
+    </label>
+  );
+}
+
+/** A row of mutually exclusive buttons, for a choice small enough to show every option. */
+function Segmented<T extends string>({
+  label,
+  value,
+  options,
+  onChange,
+}: {
+  label: string;
+  value: T;
+  options: { value: T; label: string; warning?: boolean }[];
+  onChange: (value: T) => void;
+}) {
+  return (
+    <div role="radiogroup" aria-label={label} className="flex w-full rounded-lg border bg-muted/40 p-0.5">
+      {options.map((option) => {
+        const selected = option.value === value;
+        return (
+          <button
+            key={option.value}
+            type="button"
+            role="radio"
+            aria-checked={selected}
+            onClick={() => { if (!selected) onChange(option.value); }}
+            className={[
+              "h-7 min-w-0 flex-1 truncate rounded-md px-2 text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
+              selected ? "bg-background text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground",
+              option.warning ? "text-destructive" : "",
+            ].join(" ")}
+          >
+            {option.label}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+const REASONING_OPTIONS: { value: ReasoningEffort; label: string }[] = [
+  { value: "none", label: "None" },
+  { value: "low", label: "Low" },
+  { value: "medium", label: "Medium" },
+  { value: "high", label: "High" },
+];
+
+function WorkloadCard({
   kind,
   title,
+  icon,
+  description,
   backend,
   model,
   provider,
@@ -654,14 +658,14 @@ function WorkloadModelEditor({
   codexSignedIn,
   reasoningEffort,
   serviceTier,
-  onBackendChange,
-  onSelectModel,
-  onSelectCodexModel,
+  onSelect,
   onReasoningChange,
   onServiceTierChange,
 }: {
-  kind: "glossary" | "translation";
+  kind: Workload;
   title: string;
+  icon: ReactNode;
+  description: string;
   backend: LlmBackend;
   model: string;
   provider: string;
@@ -670,78 +674,157 @@ function WorkloadModelEditor({
   codexModels: CodexModels | null;
   codexSignedIn: boolean;
   reasoningEffort: ReasoningEffort;
-  onBackendChange: (backend: LlmBackend) => void;
-  onSelectModel: (index: string) => void;
-  onSelectCodexModel: (model: string) => void;
-  onReasoningChange: (effort: ReasoningEffort) => void;
   serviceTier: ServiceTier;
+  onSelect: (choice: ModelChoice) => void;
+  onReasoningChange: (effort: ReasoningEffort) => void;
   onServiceTierChange: (tier: ServiceTier) => void;
 }) {
-  const available = codexModels?.models.some((item) => item.id === codexModel) ?? false;
   return (
-    <div className="grid gap-3 rounded-md border p-3">
-      <div className="grid gap-1.5">
-        <Label htmlFor={`${kind}-backend-settings`}>Backend</Label>
-        <Select value={backend} onValueChange={(value) => onBackendChange(value as LlmBackend)}>
-          <SelectTrigger id={`${kind}-backend-settings`} className="w-full bg-background"><SelectValue /></SelectTrigger>
-          <SelectContent>
-            <SelectItem value="openrouter">OpenRouter</SelectItem>
-            <SelectItem value="codex" disabled={!codexSignedIn || !codexModels?.models.length}>ChatGPT / Codex</SelectItem>
-          </SelectContent>
-        </Select>
-      </div>
-      {backend === "openrouter" ? (
-        <ModelProviderEditor kind={kind} title={title} model={model} provider={provider} choices={choices} onSelectModel={onSelectModel} plain />
-      ) : (
-        <div className="grid gap-1.5">
-          <Label htmlFor={`${kind}-codex-model-settings`}>{title}</Label>
-          <Select value={available ? codexModel : "unavailable"} onValueChange={onSelectCodexModel}>
-            <SelectTrigger id={`${kind}-codex-model-settings`} className="w-full bg-background"><SelectValue /></SelectTrigger>
-            <SelectContent>
-              {!available ? <SelectItem value="unavailable" disabled>{codexModel || "Select a Codex model"} (unavailable)</SelectItem> : null}
-              {codexModels?.models.map((item) => <SelectItem key={item.id} value={item.id}>{item.name}</SelectItem>)}
-            </SelectContent>
-          </Select>
-          {!available ? <p className="text-xs text-destructive">Refresh models and select an available model.</p> : null}
+    <div className="grid content-start gap-4 rounded-lg border p-3">
+      <div className="flex items-start gap-2">
+        <div className="mt-0.5 [&_svg]:size-4 [&_svg]:text-muted-foreground">{icon}</div>
+        <div>
+          <div className="text-sm font-semibold">{title}</div>
+          <div className="text-xs text-muted-foreground">{description}</div>
         </div>
-      )}
+      </div>
+      <ModelPicker
+        kind={kind}
+        title={title}
+        backend={backend}
+        model={model}
+        provider={provider}
+        choices={choices}
+        codexModel={codexModel}
+        codexModels={codexModels}
+        codexSignedIn={codexSignedIn}
+        onSelect={onSelect}
+      />
       <div className="grid gap-1.5">
-        <Label htmlFor={`${kind}-reasoning-settings`}>Reasoning</Label>
-        <Select value={reasoningEffort} onValueChange={(value) => onReasoningChange(value as ReasoningEffort)}>
-          <SelectTrigger id={`${kind}-reasoning-settings`} className="w-full bg-background"><SelectValue /></SelectTrigger>
-          <SelectContent>
-            <SelectItem value="none">None</SelectItem>
-            <SelectItem value="low">Low</SelectItem>
-            <SelectItem value="medium">Medium</SelectItem>
-            <SelectItem value="high">High</SelectItem>
-          </SelectContent>
-        </Select>
-        <p className="text-xs text-muted-foreground">Higher effort can improve difficult passages with additional latency and tokens.</p>
+        <Label>Reasoning</Label>
+        <Segmented
+          label={`${title} reasoning`}
+          value={reasoningEffort}
+          options={REASONING_OPTIONS}
+          onChange={onReasoningChange}
+        />
       </div>
       {backend === "openrouter" && model ? (
-        <ServiceTierSelect kind={kind} model={model} provider={provider} serviceTier={serviceTier} onChange={onServiceTierChange} />
+        <ServiceTierPicker
+          title={title}
+          model={model}
+          provider={provider}
+          serviceTier={serviceTier}
+          onChange={onServiceTierChange}
+        />
       ) : null}
     </div>
   );
 }
 
-const SERVICE_TIER_NAMES: Record<OptInServiceTier, string> = { flex: "Flex", priority: "Fast" };
-const SERVICE_TIER_LABELS: Record<ServiceTier, string> = {
-  default: "Default",
-  flex: "Flex (cheaper, slower)",
-  priority: "Fast (priority, pricier)",
-};
+/** One picker for every model a step can use: added OpenRouter models and Codex models. */
+function ModelPicker({
+  kind,
+  title,
+  backend,
+  model,
+  provider,
+  choices,
+  codexModel,
+  codexModels,
+  codexSignedIn,
+  onSelect,
+}: {
+  kind: Workload;
+  title: string;
+  backend: LlmBackend;
+  model: string;
+  provider: string;
+  choices: AddedModel[];
+  codexModel: string;
+  codexModels: CodexModels | null;
+  codexSignedIn: boolean;
+  onSelect: (choice: ModelChoice) => void;
+}) {
+  const codexList = codexSignedIn ? codexModels?.models ?? [] : [];
+  const openrouterIndex = choices.findIndex((item) => item.model === model && item.provider === provider);
+  const codexAvailable = codexList.some((item) => item.id === codexModel);
+  const value =
+    backend === "codex"
+      ? codexAvailable ? `codex:${codexModel}` : codexModel ? "codex-missing" : ""
+      : openrouterIndex >= 0 ? `openrouter:${openrouterIndex}` : "";
+  const id = `${kind}-model-settings`;
+
+  function change(next: string) {
+    if (next.startsWith("openrouter:")) {
+      const selected = choices[Number(next.slice("openrouter:".length))];
+      if (selected) onSelect({ backend: "openrouter", model: selected });
+    } else if (next.startsWith("codex:")) {
+      onSelect({ backend: "codex", id: next.slice("codex:".length) });
+    }
+  }
+
+  let hint: { text: string; error?: boolean } | null = null;
+  if (value === "codex-missing") hint = { text: "This Codex model is no longer offered. Refresh models and pick another.", error: true };
+  else if (!value && !choices.length && !codexList.length) hint = { text: "Add an OpenRouter model below, or sign in with ChatGPT for Codex models." };
+  else if (!value) hint = { text: `Choose a model for the ${title.toLowerCase()} step.`, error: true };
+
+  return (
+    <div className="grid gap-1.5">
+      <Label htmlFor={id}>Model</Label>
+      <Select value={value} onValueChange={change}>
+        <SelectTrigger id={id} className="w-full bg-background">
+          <SelectValue placeholder="Choose a model" />
+        </SelectTrigger>
+        <SelectContent>
+          {value === "codex-missing" ? (
+            <SelectItem value="codex-missing" disabled>{codexModel} (unavailable)</SelectItem>
+          ) : null}
+          <SelectGroup>
+            <SelectLabel>OpenRouter</SelectLabel>
+            {choices.length ? (
+              choices.map((item, index) => (
+                <SelectItem key={`${item.provider}:${item.model}`} value={`openrouter:${index}`}>
+                  <span className="truncate">{item.model}</span>
+                  <span className="text-muted-foreground">{item.provider}</span>
+                </SelectItem>
+              ))
+            ) : (
+              <SelectItem value="openrouter-none" disabled>No models added yet</SelectItem>
+            )}
+          </SelectGroup>
+          <SelectSeparator />
+          <SelectGroup>
+            <SelectLabel>ChatGPT / Codex</SelectLabel>
+            {codexList.length ? (
+              codexList.map((item) => (
+                <SelectItem key={item.id} value={`codex:${item.id}`}>{item.name}</SelectItem>
+              ))
+            ) : (
+              <SelectItem value="codex-none" disabled>
+                {codexSignedIn ? "No Codex models loaded" : "Sign in with ChatGPT to use these"}
+              </SelectItem>
+            )}
+          </SelectGroup>
+        </SelectContent>
+      </Select>
+      {hint ? <p className={`text-xs ${hint.error ? "text-destructive" : "text-muted-foreground"}`}>{hint.text}</p> : null}
+    </div>
+  );
+}
+
+const SERVICE_TIER_NAMES: Record<ServiceTier, string> = { default: "Default", flex: "Flex", priority: "Fast" };
 
 type TierAvailability =
   | { status: "loading" }
   | { status: "ready"; tiers: OptInServiceTier[] }
   | { status: "error"; error: string };
 
-// One endpoints request per model while the page is open, shared by both editors.
+// One endpoints request per model while the page is open, shared by every picker.
 const providerRequests = new Map<string, Promise<OpenRouterProvider[]>>();
 
-function modelProviders(model: string) {
-  let request = providerRequests.get(model);
+function modelProviders(model: string, refresh = false) {
+  let request = refresh ? undefined : providerRequests.get(model);
   if (!request) {
     request = api.openrouterProviders(model);
     providerRequests.set(model, request);
@@ -768,55 +851,196 @@ function useAvailableTiers(model: string, provider: string): TierAvailability {
   return availability;
 }
 
-function ServiceTierSelect({
-  kind,
+function ServiceTierPicker({
+  title,
   model,
   provider,
   serviceTier,
   onChange,
 }: {
-  kind: "glossary" | "translation";
+  title: string;
   model: string;
   provider: string;
   serviceTier: ServiceTier;
   onChange: (tier: ServiceTier) => void;
 }) {
   const availability = useAvailableTiers(model, provider);
-  const available = availability.status === "ready" ? availability.tiers : [];
-  // A saved tier stays listed until changed, even when this provider does not offer it.
+  const available: ServiceTier[] = availability.status === "ready" ? availability.tiers : [];
+  // A saved tier stays visible until changed, even if this provider stops offering it.
   const offered = serviceTier === "default" || available.includes(serviceTier);
-  const options: ServiceTier[] = ["default", ...available];
-  if (!offered) options.push(serviceTier);
-  const id = `${kind}-service-tier-settings`;
+  const tiers: ServiceTier[] = ["default", ...available];
+  if (!offered) tiers.push(serviceTier);
 
   let hint: { text: string; error?: boolean } | null = null;
-  if (availability.status === "loading") hint = { text: "Checking which tiers this provider offers..." };
-  else if (availability.status === "error") hint = { text: `Could not check available tiers: ${availability.error}`, error: true };
-  else if (!offered) hint = { text: `${provider} does not offer ${SERVICE_TIER_NAMES[serviceTier as OptInServiceTier]} for this model, so requests run at standard rates.`, error: true };
-  else if (available.includes("flex")) hint = { text: "Flex may wait longer when capacity is short; the app waits up to 30 minutes for it." };
+  if (availability.status === "loading") hint = { text: `Checking which tiers ${provider} offers...` };
+  else if (availability.status === "error") hint = { text: `Could not check tiers: ${availability.error}`, error: true };
+  else if (!offered) hint = { text: `${provider} does not offer ${SERVICE_TIER_NAMES[serviceTier]} for this model, so requests run at the default tier.`, error: true };
+  else if (serviceTier === "flex") hint = { text: "About half price. Replies can be slower; the app waits up to 30 minutes when capacity is short." };
+  else if (serviceTier === "priority") hint = { text: "Faster replies at a higher price." };
+  else if (available.length) hint = { text: `${provider} also offers ${available.map((tier) => SERVICE_TIER_NAMES[tier]).join(" and ")} for this model.` };
 
   if (availability.status === "ready" && available.length === 0 && offered) {
     return (
       <div className="grid gap-1.5">
         <Label>Service tier</Label>
-        <p className="text-xs text-muted-foreground">{provider} offers no Flex or Fast tier for this model.</p>
+        <p className="text-xs text-muted-foreground">Default only: {provider} has no Flex or Fast tier for this model.</p>
       </div>
     );
   }
   return (
     <div className="grid gap-1.5">
-      <Label htmlFor={id}>Service tier</Label>
-      <Select value={serviceTier} onValueChange={(value) => onChange(value as ServiceTier)}>
-        <SelectTrigger id={id} className="w-full bg-background"><SelectValue /></SelectTrigger>
-        <SelectContent>
-          {options.map((tier) => (
-            <SelectItem key={tier} value={tier}>
-              {SERVICE_TIER_LABELS[tier]}{tier !== "default" && !available.includes(tier as OptInServiceTier) ? " (not offered)" : ""}
-            </SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
+      <Label>Service tier</Label>
+      <Segmented
+        label={`${title} service tier`}
+        value={serviceTier}
+        options={tiers.map((tier) => ({
+          value: tier,
+          label: SERVICE_TIER_NAMES[tier],
+          warning: tier !== "default" && !available.includes(tier),
+        }))}
+        onChange={onChange}
+      />
       {hint ? <p className={`text-xs ${hint.error ? "text-destructive" : "text-muted-foreground"}`}>{hint.text}</p> : null}
+    </div>
+  );
+}
+
+function TierBadges({ tiers }: { tiers: OptInServiceTier[] }) {
+  return (
+    <>
+      {tiers.map((tier) => (
+        <Badge key={tier} variant="outline" className="text-muted-foreground">{SERVICE_TIER_NAMES[tier]}</Badge>
+      ))}
+    </>
+  );
+}
+
+/** Tier badges for an added model, from the same cached request the pickers use. */
+function AddedModelTiers({ model, provider }: { model: string; provider: string }) {
+  const availability = useAvailableTiers(model, provider);
+  return availability.status === "ready" ? <TierBadges tiers={availability.tiers} /> : null;
+}
+
+/** The added OpenRouter models, and a search that adds a model with one click per provider. */
+function ModelLibrary({
+  models,
+  onAdd,
+  onRemove,
+}: {
+  models: AddedModel[];
+  onAdd: (model: AddedModel) => void;
+  onRemove: (index: number) => void;
+}) {
+  const [query, setQuery] = useState("");
+  const [searched, setSearched] = useState("");
+  const [results, setResults] = useState<OpenRouterProvider[] | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+
+  async function search() {
+    const model = query.trim();
+    if (!model) return;
+    setError("");
+    setLoading(true);
+    try {
+      const providers = await modelProviders(model, true);
+      setSearched(model);
+      setResults(providers);
+      if (!providers.length) setError(`OpenRouter has no providers for ${model}. Check the model ID.`);
+    } catch (caught) {
+      setResults(null);
+      setError(errorText(caught));
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  const isAdded = (provider: string) =>
+    models.some((item) => item.model === searched && item.provider === provider);
+
+  return (
+    <div className="grid gap-4">
+      {models.length ? (
+        <ul className="grid divide-y rounded-lg border">
+          {models.map((item, index) => (
+            <li key={`${item.provider}:${item.model}`} className="flex min-w-0 flex-wrap items-center gap-2 px-3 py-2 text-sm">
+              <span className="min-w-0 flex-1 truncate font-medium">{item.model}</span>
+              <Badge variant="secondary">{item.provider}</Badge>
+              <AddedModelTiers model={item.model} provider={item.provider} />
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                onClick={() => onRemove(index)}
+                aria-label={`Remove ${item.model} (${item.provider})`}
+                title="Remove model"
+              >
+                <Trash2 />
+              </Button>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p className="rounded-lg border border-dashed p-3 text-xs text-muted-foreground">
+          No OpenRouter models yet. Look one up below to add it.
+        </p>
+      )}
+
+      <form
+        className="grid gap-1.5"
+        onSubmit={(event) => { event.preventDefault(); void search(); }}
+      >
+        <Label htmlFor="new-model-settings">Add a model</Label>
+        <div className="flex gap-2">
+          <Input
+            id="new-model-settings"
+            value={query}
+            placeholder="Model ID, e.g. openai/gpt-5-mini"
+            autoComplete="off"
+            onChange={(event) => setQuery(event.target.value)}
+          />
+          <Button type="submit" variant="outline" disabled={loading || !query.trim()}>
+            {loading ? <Loader2 className="animate-spin" /> : <Search />}
+            Find providers
+          </Button>
+        </div>
+        <p className="text-xs text-muted-foreground">Copy the ID from the model's page on openrouter.ai.</p>
+      </form>
+
+      {error ? <p className="text-xs text-destructive">{error}</p> : null}
+      {results?.length ? (
+        <div className="grid gap-1.5">
+          <div className="text-xs text-muted-foreground">
+            Providers for <span className="font-medium text-foreground">{searched}</span>
+          </div>
+          <ul className="grid divide-y rounded-lg border">
+            {results.map((item) => {
+              const added = isAdded(item.provider);
+              return (
+                <li key={item.provider} className="flex min-w-0 flex-wrap items-center gap-2 px-3 py-2 text-sm">
+                  <span className="min-w-0 flex-1 truncate">
+                    <span className="font-medium">{item.provider}</span>
+                    {item.name && item.name !== item.provider ? (
+                      <span className="text-muted-foreground"> · {item.name}</span>
+                    ) : null}
+                  </span>
+                  <TierBadges tiers={item.service_tiers} />
+                  <Button
+                    type="button"
+                    variant={added ? "ghost" : "outline"}
+                    size="sm"
+                    disabled={added}
+                    onClick={() => onAdd({ model: searched, provider: item.provider })}
+                  >
+                    {added ? <Check /> : <Plus />}
+                    {added ? "Added" : "Add"}
+                  </Button>
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -861,71 +1085,11 @@ function UsageWindow({ label, value }: { label: string; value: CodexRemainingUsa
   );
 }
 
-function ModelProviderEditor({
-  kind,
-  title,
-  model,
-  provider,
-  choices,
-  onSelectModel,
-  plain = false,
-}: {
-  kind: "glossary" | "translation";
-  title: string;
-  model: string;
-  provider: string;
-  choices: AddedModel[];
-  onSelectModel: (index: string) => void;
-  plain?: boolean;
-}) {
-  const selectedChoiceIndex = choices.findIndex(
-    (item) => item.model === model && item.provider === provider
-  );
-  const selectedChoiceValue =
-    selectedChoiceIndex >= 0 ? String(selectedChoiceIndex) : model ? "custom" : "";
-
-  return (
-    <div className={plain ? "grid gap-3" : "grid gap-3 rounded-md border p-3"}>
-      {choices.length > 0 ? (
-        <div className="grid gap-1.5">
-          <Label htmlFor={`${kind}-saved-model-settings`}>{title}</Label>
-          <Select value={selectedChoiceValue} onValueChange={onSelectModel}>
-            <SelectTrigger id={`${kind}-saved-model-settings`} className="w-full bg-background">
-              <SelectValue placeholder="Select model" />
-            </SelectTrigger>
-            <SelectContent>
-              {selectedChoiceIndex < 0 && model ? (
-                <SelectItem value="custom">{modelLabel({ model, provider })}</SelectItem>
-              ) : null}
-              {choices.map((item, index) => (
-                <SelectItem key={`${item.provider}:${item.model}`} value={String(index)}>
-                  {modelLabel(item)}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </div>
-      ) : (
-        <div className="text-sm font-semibold">{title}</div>
-      )}
-      {provider.trim() ? (
-        <div className="text-xs text-muted-foreground">
-          Provider: <span className="font-medium text-foreground">{provider}</span>
-        </div>
-      ) : null}
-    </div>
-  );
-}
-
 function mergeModels(models: AddedModel[], model: AddedModel) {
   if (models.some((item) => item.model === model.model && item.provider === model.provider)) {
     return models;
   }
   return [...models, model];
-}
-
-function modelLabel(model: AddedModel) {
-  return `${model.model} (${model.provider})`;
 }
 
 function modelChoices(config: Config) {
