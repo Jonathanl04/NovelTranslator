@@ -14,6 +14,11 @@ from .usage import record_llm_usage
 
 
 OPENROUTER_TIMEOUT_SECONDS = 300
+# Flex runs at lower priority; OpenAI recommends allowing up to 15 minutes.
+OPENROUTER_FLEX_TIMEOUT_SECONDS = 900
+SERVICE_TIERS = {"default", "flex", "priority"}
+# The tiers a provider can offer on top of default, in display order.
+OPT_IN_SERVICE_TIERS = ("flex", "priority")
 OPENROUTER_TIMEOUT_MESSAGE = "OpenRouter request timed out."
 _json_object_unsupported: set[tuple[str, str]] = set()
 _json_schema_unsupported: set[tuple[str, str]] = set()
@@ -92,12 +97,15 @@ def call_openrouter(
     opener: Any = urllib.request.urlopen,
     output_schema: dict[str, Any] | None = None,
     reasoning_effort: str = "none",
+    service_tier: str = "default",
 ) -> dict[str, Any]:
     if callable(provider):
         opener = provider
         provider = ""
     if reasoning_effort not in {"none", "low", "medium", "high"}:
         raise AppError("Reasoning effort must be 'none', 'low', 'medium', or 'high'.")
+    if service_tier not in SERVICE_TIERS:
+        raise AppError("Service tier must be 'default', 'flex', or 'priority'.")
     payload = {
         "model": model,
         "messages": messages,
@@ -105,6 +113,8 @@ def call_openrouter(
         "stream": False,
         "reasoning": {"effort": reasoning_effort, "exclude": True},
     }
+    if service_tier != "default":
+        payload["service_tier"] = service_tier
     if reasoning_effort == "none":
         payload["thinking"] = {"type": "disabled"}
     if output_schema is not None and json_schema_supported(model, provider):
@@ -128,7 +138,12 @@ def call_openrouter(
 
 def openrouter_log_model(usage_model: str, payload: dict[str, Any]) -> str:
     provider = provider_from_payload(payload)
-    return f"openrouter:{usage_model}" + (f" via {provider}" if provider else "")
+    tier = payload.get("service_tier")
+    return (
+        f"openrouter:{usage_model}"
+        + (f" via {provider}" if provider else "")
+        + (f" ({tier})" if tier else "")
+    )
 
 
 def post_openrouter(api_key: str, usage_model: str, payload: dict[str, Any], opener: Any) -> dict[str, Any]:
@@ -142,8 +157,13 @@ def post_openrouter(api_key: str, usage_model: str, payload: dict[str, Any], ope
         method="POST",
     )
     log_model = openrouter_log_model(usage_model, payload)
+    timeout = (
+        OPENROUTER_FLEX_TIMEOUT_SECONDS
+        if payload.get("service_tier") == "flex"
+        else OPENROUTER_TIMEOUT_SECONDS
+    )
     try:
-        with opener(request, timeout=OPENROUTER_TIMEOUT_SECONDS) as response:
+        with opener(request, timeout=timeout) as response:
             raw = response.read().decode("utf-8")
     except TimeoutError as exc:
         log_request_error("timeout", str(exc) or OPENROUTER_TIMEOUT_MESSAGE, log_model)
@@ -241,7 +261,7 @@ def openrouter_model_providers(
     model: str,
     api_key: str = "",
     opener: Any = urllib.request.urlopen,
-) -> list[dict[str, str]]:
+) -> list[dict[str, Any]]:
     model = model.strip()
     if not model:
         raise AppError("model is required.")
@@ -265,18 +285,41 @@ def openrouter_model_providers(
     except json.JSONDecodeError as exc:
         raise AppError("OpenRouter returned invalid provider JSON.", 502) from exc
 
-    endpoints = endpoint_items(data)
-    providers = []
-    seen = set()
+    return providers_from_endpoints(endpoint_items(data))
+
+
+def providers_from_endpoints(endpoints: list[Any]) -> list[dict[str, Any]]:
+    """One entry per provider, with the opt-in service tiers it offers for the model.
+
+    OpenRouter lists each opt-in tier as its own endpoint, tagged like
+    "openai/flex" and marked with service_tier. Those are not providers to
+    pin: a request pinned to "openai" with service_tier "flex" reaches them.
+    """
+    providers: list[dict[str, Any]] = []
+    by_tag: dict[str, dict[str, Any]] = {}
+    tier_endpoints: list[tuple[str, str]] = []
     for endpoint in endpoints:
         if not isinstance(endpoint, dict):
             continue
-        provider = str(endpoint.get("tag") or endpoint.get("provider") or "").strip()
-        name = str(endpoint.get("provider_name") or endpoint.get("name") or provider).strip()
-        if not provider or provider in seen:
+        tag = str(endpoint.get("tag") or endpoint.get("provider") or "").strip()
+        if not tag:
             continue
-        seen.add(provider)
-        providers.append({"provider": provider, "name": name or provider})
+        tier = str(endpoint.get("service_tier") or "").strip()
+        if tier and tier != "default":
+            tier_endpoints.append((tag, tier))
+            continue
+        if tag in by_tag:
+            continue
+        name = str(endpoint.get("provider_name") or endpoint.get("name") or tag).strip()
+        entry = {"provider": tag, "name": name or tag, "service_tiers": []}
+        by_tag[tag] = entry
+        providers.append(entry)
+    for tag, tier in tier_endpoints:
+        entry = by_tag.get(tag.rsplit("/", 1)[0])
+        if entry is not None and tier in OPT_IN_SERVICE_TIERS and tier not in entry["service_tiers"]:
+            entry["service_tiers"].append(tier)
+    for entry in providers:
+        entry["service_tiers"].sort(key=OPT_IN_SERVICE_TIERS.index)
     return providers
 
 

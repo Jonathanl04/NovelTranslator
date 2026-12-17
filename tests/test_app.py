@@ -34,6 +34,13 @@ def frontend_source() -> str:
     return "\n".join(path.read_text(encoding="utf-8") for path in sorted(src.rglob("*.ts*")))
 
 
+# The models a test config selects must be in its added models to stay selected.
+DEEPSEEK_ADDED_MODELS = [
+    {"model": "deepseek/deepseek-v4-flash", "provider": "deepseek"},
+    {"model": "deepseek/deepseek-v4-pro", "provider": "deepseek"},
+]
+
+
 class TranslatorAppTests(unittest.TestCase):
     def test_load_config_defaults_to_openrouter_and_preserves_codex_choices(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -1044,6 +1051,78 @@ class TranslatorAppTests(unittest.TestCase):
             },
         )
 
+    def test_call_openrouter_sends_opt_in_service_tier_and_waits_longer_for_flex(self) -> None:
+        seen = []
+
+        class FakeResponse:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc, traceback):
+                return False
+
+            def read(self) -> bytes:
+                return b'{"usage": {"prompt_tokens": 1}}'
+
+        def fake_opener(request, timeout: int):
+            seen.append((json.loads(request.data.decode("utf-8")), timeout))
+            return FakeResponse()
+
+        messages = [{"role": "user", "content": "Hi"}]
+        for tier in ("default", "flex", "priority"):
+            app.call_openrouter(
+                "secret", "openai/gpt-5-mini", messages, "openai", fake_opener, service_tier=tier
+            )
+
+        self.assertNotIn("service_tier", seen[0][0])
+        self.assertEqual(seen[0][1], openrouter.OPENROUTER_TIMEOUT_SECONDS)
+        self.assertEqual(seen[1][0]["service_tier"], "flex")
+        self.assertEqual(seen[1][1], openrouter.OPENROUTER_FLEX_TIMEOUT_SECONDS)
+        self.assertEqual(seen[2][0]["service_tier"], "priority")
+        self.assertEqual(seen[2][1], openrouter.OPENROUTER_TIMEOUT_SECONDS)
+        with self.assertRaises(app.AppError):
+            app.call_openrouter("secret", "openai/gpt-5-mini", messages, fake_opener, service_tier="turbo")
+
+    def test_save_config_stores_service_tiers_per_workload(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, patch.object(
+            settings, "CONFIG_PATH", Path(tmp) / "translator_config.json"
+        ):
+            self.assertEqual(app.load_config()["translation_service_tier"], "default")
+            saved = app.save_config(
+                {"translation_service_tier": "flex", "glossary_service_tier": "priority"}
+            )
+            loaded = app.load_config()
+            with self.assertRaises(app.AppError):
+                app.save_config({"translation_service_tier": "turbo"})
+
+        self.assertEqual(saved["translation_service_tier"], "flex")
+        self.assertEqual(saved["glossary_service_tier"], "priority")
+        self.assertEqual(loaded["translation_service_tier"], "flex")
+        self.assertEqual(loaded["glossary_service_tier"], "priority")
+
+    def test_openrouter_providers_list_tier_endpoints_as_tiers_of_their_provider(self) -> None:
+        providers = openrouter.providers_from_endpoints(
+            [
+                {"tag": "openai/flex", "provider_name": "OpenAI", "service_tier": "flex"},
+                {"tag": "google-vertex/global", "provider_name": "Google", "service_tier": None},
+                {"tag": "azure", "provider_name": "Azure"},
+                {"tag": "openai", "provider_name": "OpenAI", "service_tier": None},
+                {"tag": "openai/fast", "provider_name": "OpenAI", "service_tier": "priority"},
+                {"tag": "openai/ultrafast", "provider_name": "OpenAI", "service_tier": "ultrafast"},
+                {"tag": "lonely/flex", "provider_name": "Lonely", "service_tier": "flex"},
+            ]
+        )
+
+        self.assertEqual(
+            providers,
+            [
+                # A region suffix is a provider of its own, not a tier.
+                {"provider": "google-vertex/global", "name": "Google", "service_tiers": []},
+                {"provider": "azure", "name": "Azure", "service_tiers": []},
+                {"provider": "openai", "name": "OpenAI", "service_tiers": ["flex", "priority"]},
+            ],
+        )
+
     def test_call_openrouter_pins_custom_model_provider(self) -> None:
         seen = {}
 
@@ -1247,8 +1326,8 @@ class TranslatorAppTests(unittest.TestCase):
         self.assertEqual(
             providers,
             [
-                {"provider": "anthropic", "name": "Anthropic"},
-                {"provider": "google-vertex", "name": "Google Vertex"},
+                {"provider": "anthropic", "name": "Anthropic", "service_tiers": []},
+                {"provider": "google-vertex", "name": "Google Vertex", "service_tiers": []},
             ],
         )
 
@@ -1263,6 +1342,10 @@ class TranslatorAppTests(unittest.TestCase):
                     "translation_provider": "xiaomi",
                     "glossary_model": "xiaomi/mimo-v2.5-pro",
                     "glossary_provider": "xiaomi",
+                    "added_models": [
+                        {"model": "xiaomi/mimo-v2.5", "provider": "xiaomi"},
+                        {"model": "xiaomi/mimo-v2.5-pro", "provider": "xiaomi"},
+                    ],
                     "translation_reasoning_effort": "high",
                     "glossary_reasoning_effort": "medium",
                     "glossary_strategy": "rolling",
@@ -1292,6 +1375,7 @@ class TranslatorAppTests(unittest.TestCase):
                     "added_models": [
                         {"model": "anthropic/claude-sonnet-4.5", "provider": "anthropic"},
                         {"model": "anthropic/claude-sonnet-4.5", "provider": "anthropic"},
+                        {"model": "google/gemini-2.5-flash", "provider": "google-ai-studio"},
                         {"model": "", "provider": "missing"},
                     ],
                 }
@@ -1304,7 +1388,10 @@ class TranslatorAppTests(unittest.TestCase):
         self.assertEqual(saved["glossary_provider"], "google-ai-studio")
         self.assertEqual(
             loaded["added_models"],
-            [{"model": "anthropic/claude-sonnet-4.5", "provider": "anthropic"}],
+            [
+                {"model": "anthropic/claude-sonnet-4.5", "provider": "anthropic"},
+                {"model": "google/gemini-2.5-flash", "provider": "google-ai-studio"},
+            ],
         )
 
     def test_load_config_migrates_legacy_saved_models_to_added_models(self) -> None:
@@ -1330,20 +1417,46 @@ class TranslatorAppTests(unittest.TestCase):
 
         self.assertEqual(loaded["added_models"], [{"model": "tencent/hy3:free", "provider": "novita"}])
 
-    def test_save_config_rejects_blank_custom_provider(self) -> None:
+    def test_save_config_deselects_model_without_provider(self) -> None:
         with tempfile.TemporaryDirectory() as tmp, patch.object(
             settings, "CONFIG_PATH", Path(tmp) / "translator_config.json"
         ):
-            with self.assertRaises(app.AppError):
-                app.save_config(
+            saved = app.save_config(
+                {
+                    "openrouter_api_key": "secret",
+                    "translation_model": "anthropic/claude-sonnet-4.5",
+                    "translation_provider": "",
+                    "added_models": [{"model": "anthropic/claude-sonnet-4.5", "provider": ""}],
+                }
+            )
+
+        self.assertEqual((saved["translation_model"], saved["translation_provider"]), ("", ""))
+
+    def test_models_not_in_added_models_are_not_selected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, patch.object(
+            settings, "CONFIG_PATH", Path(tmp) / "translator_config.json"
+        ):
+            # A config saved before the rule, selecting a model it never added.
+            settings.CONFIG_PATH.write_text(
+                json.dumps(
                     {
-                        "openrouter_api_key": "secret",
-                        "translation_model": "anthropic/claude-sonnet-4.5",
-                        "translation_provider": "",
-                        "glossary_model": "deepseek-v4-flash",
-                        "glossary_provider": "deepseek",
+                        "translation_model": "deepseek/deepseek-v4-flash",
+                        "translation_provider": "deepseek",
+                        "glossary_model": "openai/gpt-5-mini",
+                        "glossary_provider": "openai",
+                        "added_models": [{"model": "openai/gpt-5-mini", "provider": "openai"}],
                     }
-                )
+                ),
+                encoding="utf-8",
+            )
+            loaded = app.load_config()
+            self.assertEqual((loaded["translation_model"], loaded["translation_provider"]), ("", ""))
+            self.assertEqual(loaded["glossary_model"], "openai/gpt-5-mini")
+
+            # Removing the selected model from the list deselects it.
+            saved = app.save_config({"added_models": []})
+
+        self.assertEqual((saved["glossary_model"], saved["glossary_provider"]), ("", ""))
 
     def test_load_config_migrates_legacy_api_key_to_openrouter_key(self) -> None:
         with tempfile.TemporaryDirectory() as tmp, patch.object(
@@ -1365,6 +1478,7 @@ class TranslatorAppTests(unittest.TestCase):
                     "openrouter_api_key": "openrouter-secret",
                     "translation_model": "deepseek-v4-flash",
                     "glossary_model": "deepseek-v4-flash",
+                    "added_models": settings.LEGACY_MODEL_PRESETS,
                 }
             )
             saved = app.save_config(
@@ -1388,6 +1502,7 @@ class TranslatorAppTests(unittest.TestCase):
                     "openrouter_api_key": "openrouter-secret",
                     "translation_model": "deepseek-v4-flash",
                     "glossary_model": "deepseek-v4-flash",
+                    "added_models": settings.LEGACY_MODEL_PRESETS,
                 }
             )
             saved = app.save_config(
@@ -1480,6 +1595,7 @@ class TranslatorAppTests(unittest.TestCase):
                         "api_key": "secret",
                         "translation_model": "deepseek-v4-flash",
                         "glossary_model": "deepseek-v4-pro",
+                        "added_models": DEEPSEEK_ADDED_MODELS,
                     }
                 ),
                 encoding="utf-8",
@@ -2248,6 +2364,7 @@ class TranslatorAppTests(unittest.TestCase):
                         "api_key": "secret",
                         "translation_model": "deepseek-v4-flash",
                         "glossary_model": "deepseek-v4-pro",
+                        "added_models": DEEPSEEK_ADDED_MODELS,
                     }
                 ),
                 encoding="utf-8",
@@ -2309,6 +2426,7 @@ class TranslatorAppTests(unittest.TestCase):
                         "api_key": "secret",
                         "translation_model": "deepseek-v4-flash",
                         "glossary_model": "deepseek-v4-pro",
+                        "added_models": DEEPSEEK_ADDED_MODELS,
                     }
                 ),
                 encoding="utf-8",
@@ -2370,6 +2488,7 @@ class TranslatorAppTests(unittest.TestCase):
                         "api_key": "secret",
                         "translation_model": "deepseek-v4-flash",
                         "glossary_model": "deepseek-v4-pro",
+                        "added_models": DEEPSEEK_ADDED_MODELS,
                     }
                 ),
                 encoding="utf-8",
@@ -2450,6 +2569,7 @@ class TranslatorAppTests(unittest.TestCase):
                         "api_key": "secret",
                         "translation_model": "deepseek-v4-flash",
                         "glossary_model": "deepseek-v4-pro",
+                        "added_models": DEEPSEEK_ADDED_MODELS,
                     }
                 ),
                 encoding="utf-8",
@@ -2531,6 +2651,7 @@ class TranslatorAppTests(unittest.TestCase):
                         "api_key": "secret",
                         "translation_model": "deepseek-v4-flash",
                         "glossary_model": "deepseek-v4-pro",
+                        "added_models": DEEPSEEK_ADDED_MODELS,
                     }
                 ),
                 encoding="utf-8",
@@ -2599,6 +2720,7 @@ class TranslatorAppTests(unittest.TestCase):
                         "api_key": "secret",
                         "translation_model": "deepseek-v4-flash",
                         "glossary_model": "deepseek-v4-pro",
+                        "added_models": DEEPSEEK_ADDED_MODELS,
                     }
                 ),
                 encoding="utf-8",
@@ -2653,6 +2775,7 @@ class TranslatorAppTests(unittest.TestCase):
                         "api_key": "secret",
                         "translation_model": "deepseek-v4-flash",
                         "glossary_model": "deepseek-v4-pro",
+                        "added_models": DEEPSEEK_ADDED_MODELS,
                     }
                 ),
                 encoding="utf-8",
@@ -2710,6 +2833,7 @@ class TranslatorAppTests(unittest.TestCase):
                         "api_key": "secret",
                         "translation_model": "deepseek-v4-flash",
                         "glossary_model": "deepseek-v4-pro",
+                        "added_models": DEEPSEEK_ADDED_MODELS,
                     }
                 ),
                 encoding="utf-8",
@@ -2760,6 +2884,7 @@ class TranslatorAppTests(unittest.TestCase):
                         "api_key": "secret",
                         "translation_model": "deepseek-v4-flash",
                         "glossary_model": "deepseek-v4-pro",
+                        "added_models": DEEPSEEK_ADDED_MODELS,
                     }
                 ),
                 encoding="utf-8",

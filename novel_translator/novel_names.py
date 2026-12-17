@@ -102,6 +102,7 @@ def _ensure_translated_novel_name(
             config["translation_provider"],
             output_schema=NOVEL_NAME_SCHEMA,
             reasoning_effort=config["translation_reasoning_effort"],
+            service_tier=config.get("translation_service_tier", "default"),
         )
     else:
         response = call_api(api_key, config["translation_model"], messages)

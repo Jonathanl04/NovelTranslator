@@ -8,10 +8,10 @@ from typing import Any, Callable
 from . import settings
 from .chapters import source_path
 from .config import (
-    MAX_TRANSLATION_CONCURRENCY,
     load_config,
     safe_file_stem,
     translation_concurrency_for_config,
+    translation_concurrency_limit,
 )
 from .activity_log import log_activity
 from .codex_backend import wait_out_codex_usage_limit
@@ -403,6 +403,9 @@ def _glossary_ready_signal() -> tuple[
     return ready, ready_glossary, on_glossary_ready
 
 
+BULK_WORKER_THREADS = 256
+
+
 def _process_bulk_translation_queue(novel: str, abort_event: Event) -> None:
     """Run a novel's bulk queue as a pipeline.
 
@@ -412,7 +415,9 @@ def _process_bulk_translation_queue(novel: str, abort_event: Event) -> None:
     the next chapter's glossary step starts, so every request is the same as
     a sequential run.
 
-    translation_concurrency caps the translation requests running at once.
+    translation_concurrency caps the translation requests running at once;
+    0 means no cap, so every chapter translates as soon as its glossary step
+    is done and glossary steps never wait for translations.
     One more chapter may run its glossary step ahead and then wait, glossary
     ready, for a translation slot, so a finished translation is replaced at
     once and the next glossary step starts. A glossary step also never runs
@@ -425,8 +430,10 @@ def _process_bulk_translation_queue(novel: str, abort_event: Event) -> None:
     translation_slots = Condition()
     translations_running = 0
     executor = ThreadPoolExecutor(
-        # Every translation slot plus the chapter running its glossary step ahead.
-        max_workers=MAX_TRANSLATION_CONCURRENCY + 1,
+        # Threads start only as chapters need them, so this ceiling costs
+        # nothing; it is high enough for the no-limit setting. Past it a
+        # chapter waits for a thread instead of failing.
+        max_workers=BULK_WORKER_THREADS,
         thread_name_prefix=f"bulk-translate-{safe_file_stem(novel)}",
     )
 
@@ -471,7 +478,7 @@ def _process_bulk_translation_queue(novel: str, abort_event: Event) -> None:
     def acquire_translation_slot(blocking: bool = True) -> bool:
         nonlocal translations_running
         with translation_slots:
-            while translations_running >= translation_concurrency_for_config(load_config()):
+            while translations_running >= translation_concurrency_limit(load_config()):
                 if not blocking:
                     return False
                 if abort_event.is_set():
@@ -500,7 +507,7 @@ def _process_bulk_translation_queue(novel: str, abort_event: Event) -> None:
             translation_slots.notify_all()
 
     def claim_next_chapter(
-        state: dict[str, Any], position: int, current: dict[str, str], limit: int
+        state: dict[str, Any], position: int, current: dict[str, str], limit: float
     ) -> bool:
         """Mark the next pending chapter as translating; True when the window is full."""
         # Chapters in flight are the translation slots plus one chapter
@@ -632,7 +639,7 @@ def _process_bulk_translation_queue(novel: str, abort_event: Event) -> None:
         "bulk_started",
         novel=novel,
         chapters=queued,
-        concurrency=translation_concurrency_for_config(load_config()),
+        concurrency=translation_concurrency_for_config(load_config()) or "unlimited",
     )
 
     try:
@@ -640,7 +647,7 @@ def _process_bulk_translation_queue(novel: str, abort_event: Event) -> None:
             reap_finished()
             if stop_dispatch or abort_event.is_set():
                 break
-            limit = translation_concurrency_for_config(load_config())
+            limit = translation_concurrency_limit(load_config())
             window_full = False
             with _bulk_lock:
                 state = load_bulk_state(novel)

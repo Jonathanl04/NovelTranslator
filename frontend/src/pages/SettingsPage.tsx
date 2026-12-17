@@ -20,7 +20,9 @@ import type {
   GlossaryStrategy,
   LlmBackend,
   OpenRouterProvider,
+  OptInServiceTier,
   ReasoningEffort,
+  ServiceTier,
   Usage,
 } from "@/types";
 import { Page } from "@/components/Page";
@@ -248,6 +250,13 @@ export function SettingsPage({
     await onSaveConfig(patch);
   }
 
+  async function selectServiceTier(kind: "glossary" | "translation", tier: ServiceTier) {
+    const key = `${kind}_service_tier` as const;
+    const patch: Partial<Config> = { [key]: tier };
+    onConfigChange(patch);
+    await onSaveConfig(patch);
+  }
+
   async function toggleCodexFastMode(enabled: boolean) {
     const patch: Partial<Config> = { codex_fast_mode: enabled };
     onConfigChange(patch);
@@ -428,10 +437,12 @@ export function SettingsPage({
               codexModels={codexModels}
               codexSignedIn={Boolean(codexAuth?.signed_in)}
               reasoningEffort={config.glossary_reasoning_effort}
+              serviceTier={config.glossary_service_tier}
               onBackendChange={(backend) => selectBackend("glossary", backend)}
               onSelectCodexModel={(model) => selectCodexModel("glossary", model)}
               onSelectModel={(index) => selectModel("glossary", index)}
               onReasoningChange={(effort) => selectReasoning("glossary", effort)}
+              onServiceTierChange={(tier) => selectServiceTier("glossary", tier)}
             />
             <WorkloadModelEditor
               kind="translation"
@@ -444,10 +455,12 @@ export function SettingsPage({
               codexModels={codexModels}
               codexSignedIn={Boolean(codexAuth?.signed_in)}
               reasoningEffort={config.translation_reasoning_effort}
+              serviceTier={config.translation_service_tier}
               onBackendChange={(backend) => selectBackend("translation", backend)}
               onSelectCodexModel={(model) => selectCodexModel("translation", model)}
               onSelectModel={(index) => selectModel("translation", index)}
               onReasoningChange={(effort) => selectReasoning("translation", effort)}
+              onServiceTierChange={(tier) => selectServiceTier("translation", tier)}
             />
           </div>
           <section className="grid gap-3 rounded-md border p-3">
@@ -487,6 +500,9 @@ export function SettingsPage({
                     {newProviders.map((item) => (
                       <SelectItem key={item.provider} value={item.provider}>
                         {item.provider}
+                        {item.service_tiers.length > 0
+                          ? ` · ${item.service_tiers.map((tier) => SERVICE_TIER_NAMES[tier]).join(", ")}`
+                          : ""}
                       </SelectItem>
                     ))}
                   </SelectContent>
@@ -529,11 +545,13 @@ export function SettingsPage({
                     {value === 4 ? "4 (default)" : String(value)}
                   </SelectItem>
                 ))}
+                <SelectItem value="0">No limit</SelectItem>
               </SelectContent>
             </Select>
             <p className="text-xs text-muted-foreground">
-              Bulk translation runs glossary steps in chapter order and translates up to this many
-              chapters at once.
+              {config.translation_concurrency === 0
+                ? "Bulk translation runs glossary steps in chapter order and starts each chapter's translation as soon as its glossary step is done, however many are already running. Pairs well with a Flex translation tier. Provider rate limits still apply."
+                : "Bulk translation runs glossary steps in chapter order and translates up to this many chapters at once."}
             </p>
           </section>
           {config.added_models.length > 0 ? (
@@ -635,10 +653,12 @@ function WorkloadModelEditor({
   codexModels,
   codexSignedIn,
   reasoningEffort,
+  serviceTier,
   onBackendChange,
   onSelectModel,
   onSelectCodexModel,
   onReasoningChange,
+  onServiceTierChange,
 }: {
   kind: "glossary" | "translation";
   title: string;
@@ -654,6 +674,8 @@ function WorkloadModelEditor({
   onSelectModel: (index: string) => void;
   onSelectCodexModel: (model: string) => void;
   onReasoningChange: (effort: ReasoningEffort) => void;
+  serviceTier: ServiceTier;
+  onServiceTierChange: (tier: ServiceTier) => void;
 }) {
   const available = codexModels?.models.some((item) => item.id === codexModel) ?? false;
   return (
@@ -696,6 +718,105 @@ function WorkloadModelEditor({
         </Select>
         <p className="text-xs text-muted-foreground">Higher effort can improve difficult passages with additional latency and tokens.</p>
       </div>
+      {backend === "openrouter" && model ? (
+        <ServiceTierSelect kind={kind} model={model} provider={provider} serviceTier={serviceTier} onChange={onServiceTierChange} />
+      ) : null}
+    </div>
+  );
+}
+
+const SERVICE_TIER_NAMES: Record<OptInServiceTier, string> = { flex: "Flex", priority: "Fast" };
+const SERVICE_TIER_LABELS: Record<ServiceTier, string> = {
+  default: "Default",
+  flex: "Flex (cheaper, slower)",
+  priority: "Fast (priority, pricier)",
+};
+
+type TierAvailability =
+  | { status: "loading" }
+  | { status: "ready"; tiers: OptInServiceTier[] }
+  | { status: "error"; error: string };
+
+// One endpoints request per model while the page is open, shared by both editors.
+const providerRequests = new Map<string, Promise<OpenRouterProvider[]>>();
+
+function modelProviders(model: string) {
+  let request = providerRequests.get(model);
+  if (!request) {
+    request = api.openrouterProviders(model);
+    providerRequests.set(model, request);
+    request.catch(() => providerRequests.delete(model));
+  }
+  return request;
+}
+
+/** The opt-in tiers OpenRouter lists for this model from this provider. */
+function useAvailableTiers(model: string, provider: string): TierAvailability {
+  const [availability, setAvailability] = useState<TierAvailability>({ status: "loading" });
+  useEffect(() => {
+    let active = true;
+    setAvailability({ status: "loading" });
+    modelProviders(model)
+      .then((providers) => {
+        if (!active) return;
+        const tiers = providers.find((item) => item.provider === provider)?.service_tiers ?? [];
+        setAvailability({ status: "ready", tiers });
+      })
+      .catch((error) => { if (active) setAvailability({ status: "error", error: errorText(error) }); });
+    return () => { active = false; };
+  }, [model, provider]);
+  return availability;
+}
+
+function ServiceTierSelect({
+  kind,
+  model,
+  provider,
+  serviceTier,
+  onChange,
+}: {
+  kind: "glossary" | "translation";
+  model: string;
+  provider: string;
+  serviceTier: ServiceTier;
+  onChange: (tier: ServiceTier) => void;
+}) {
+  const availability = useAvailableTiers(model, provider);
+  const available = availability.status === "ready" ? availability.tiers : [];
+  // A saved tier stays listed until changed, even when this provider does not offer it.
+  const offered = serviceTier === "default" || available.includes(serviceTier);
+  const options: ServiceTier[] = ["default", ...available];
+  if (!offered) options.push(serviceTier);
+  const id = `${kind}-service-tier-settings`;
+
+  let hint: { text: string; error?: boolean } | null = null;
+  if (availability.status === "loading") hint = { text: "Checking which tiers this provider offers..." };
+  else if (availability.status === "error") hint = { text: `Could not check available tiers: ${availability.error}`, error: true };
+  else if (!offered) hint = { text: `${provider} does not offer ${SERVICE_TIER_NAMES[serviceTier as OptInServiceTier]} for this model, so requests run at standard rates.`, error: true };
+  else if (available.includes("flex")) hint = { text: "Flex may wait longer when capacity is short; the app waits up to 30 minutes for it." };
+
+  if (availability.status === "ready" && available.length === 0 && offered) {
+    return (
+      <div className="grid gap-1.5">
+        <Label>Service tier</Label>
+        <p className="text-xs text-muted-foreground">{provider} offers no Flex or Fast tier for this model.</p>
+      </div>
+    );
+  }
+  return (
+    <div className="grid gap-1.5">
+      <Label htmlFor={id}>Service tier</Label>
+      <Select value={serviceTier} onValueChange={(value) => onChange(value as ServiceTier)}>
+        <SelectTrigger id={id} className="w-full bg-background"><SelectValue /></SelectTrigger>
+        <SelectContent>
+          {options.map((tier) => (
+            <SelectItem key={tier} value={tier}>
+              {SERVICE_TIER_LABELS[tier]}{tier !== "default" && !available.includes(tier as OptInServiceTier) ? " (not offered)" : ""}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+      {hint ? <p className={`text-xs ${hint.error ? "text-destructive" : "text-muted-foreground"}`}>{hint.text}</p> : null}
     </div>
   );
 }

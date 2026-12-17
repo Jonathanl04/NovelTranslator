@@ -1,3 +1,4 @@
+import math
 import re
 from typing import Any
 
@@ -7,9 +8,13 @@ from .json_store import read_json, write_json
 
 ALLOWED_BACKENDS = {"openrouter", "codex"}
 ALLOWED_REASONING_EFFORTS = {"none", "low", "medium", "high"}
+ALLOWED_SERVICE_TIERS = {"default", "flex", "priority"}
 ALLOWED_GLOSSARY_STRATEGIES = {"full", "rolling"}
 DEFAULT_TRANSLATION_CONCURRENCY = 4
 MAX_TRANSLATION_CONCURRENCY = 8
+# Saved as translation_concurrency to start every translation as soon as its
+# glossary step is done, with no cap on how many run at once.
+UNLIMITED_TRANSLATION_CONCURRENCY = 0
 
 
 def load_config() -> dict[str, Any]:
@@ -34,6 +39,13 @@ def load_config() -> dict[str, Any]:
         translation_model, translation_provider
     )
     glossary_model, glossary_provider = normalize_preset_model(glossary_model, glossary_provider)
+    added_models = normalize_models(config.get("added_models", config.get("favorite_models", [])))
+    translation_model, translation_provider = added_selection(
+        translation_model, translation_provider, added_models
+    )
+    glossary_model, glossary_provider = added_selection(
+        glossary_model, glossary_provider, added_models
+    )
     return {
         "openrouter_api_key": openrouter_api_key,
         "translation_backend": backend_for_config(config, "translation_backend"),
@@ -44,6 +56,8 @@ def load_config() -> dict[str, Any]:
         "glossary_reasoning_effort": reasoning_effort_for_config(
             config, "glossary_reasoning_effort"
         ),
+        "translation_service_tier": service_tier_for_config(config, "translation_service_tier"),
+        "glossary_service_tier": service_tier_for_config(config, "glossary_service_tier"),
         "codex_fast_mode": config.get("codex_fast_mode") is True,
         "codex_wait_for_limit_reset": config.get("codex_wait_for_limit_reset") is not False,
         "codex_translation_model": str(config.get("codex_translation_model", "")).strip(),
@@ -54,7 +68,7 @@ def load_config() -> dict[str, Any]:
         "glossary_provider": glossary_provider,
         "glossary_strategy": glossary_strategy_for_config(config),
         "translation_concurrency": translation_concurrency_for_config(config),
-        "added_models": normalize_models(config.get("added_models", config.get("favorite_models", []))),
+        "added_models": added_models,
     }
 
 
@@ -87,6 +101,16 @@ def save_config(config: dict[str, Any]) -> dict[str, Any]:
         translation_model, translation_provider
     )
     glossary_model, glossary_provider = normalize_preset_model(glossary_model, glossary_provider)
+    added_models = normalize_models(
+        config.get("added_models", config.get("favorite_models", current["added_models"]))
+    )
+    # Removing a model from the list also deselects it.
+    translation_model, translation_provider = added_selection(
+        translation_model, translation_provider, added_models
+    )
+    glossary_model, glossary_provider = added_selection(
+        glossary_model, glossary_provider, added_models
+    )
     if bool(translation_model) != bool(translation_provider) or bool(glossary_model) != bool(
         glossary_provider
     ):
@@ -99,6 +123,8 @@ def save_config(config: dict[str, Any]) -> dict[str, Any]:
     glossary_reasoning_effort = selected_reasoning_effort(
         config, "glossary_reasoning_effort", current
     )
+    translation_service_tier = selected_service_tier(config, "translation_service_tier", current)
+    glossary_service_tier = selected_service_tier(config, "glossary_service_tier", current)
     codex_fast_mode = config.get("codex_fast_mode", current["codex_fast_mode"])
     if not isinstance(codex_fast_mode, bool):
         raise AppError("codex_fast_mode must be true or false.")
@@ -125,6 +151,8 @@ def save_config(config: dict[str, Any]) -> dict[str, Any]:
         "glossary_backend": glossary_backend,
         "translation_reasoning_effort": translation_reasoning_effort,
         "glossary_reasoning_effort": glossary_reasoning_effort,
+        "translation_service_tier": translation_service_tier,
+        "glossary_service_tier": glossary_service_tier,
         "codex_fast_mode": codex_fast_mode,
         "codex_wait_for_limit_reset": codex_wait_for_limit_reset,
         "codex_translation_model": codex_translation_model,
@@ -135,9 +163,7 @@ def save_config(config: dict[str, Any]) -> dict[str, Any]:
         "glossary_provider": glossary_provider,
         "glossary_strategy": glossary_strategy,
         "translation_concurrency": translation_concurrency,
-        "added_models": normalize_models(
-            config.get("added_models", config.get("favorite_models", current["added_models"]))
-        ),
+        "added_models": added_models,
     }
     write_json(settings.CONFIG_PATH, saved)
     return saved
@@ -152,6 +178,8 @@ def public_config() -> dict[str, Any]:
         "glossary_backend": config["glossary_backend"],
         "translation_reasoning_effort": config["translation_reasoning_effort"],
         "glossary_reasoning_effort": config["glossary_reasoning_effort"],
+        "translation_service_tier": config["translation_service_tier"],
+        "glossary_service_tier": config["glossary_service_tier"],
         "codex_fast_mode": config["codex_fast_mode"],
         "codex_wait_for_limit_reset": config["codex_wait_for_limit_reset"],
         "codex_translation_model": config["codex_translation_model"],
@@ -200,6 +228,18 @@ def selected_reasoning_effort(
     return effort
 
 
+def service_tier_for_config(config: dict[str, Any], key: str) -> str:
+    tier = str(config.get(key, "default")).strip() or "default"
+    return tier if tier in ALLOWED_SERVICE_TIERS else "default"
+
+
+def selected_service_tier(config: dict[str, Any], key: str, current: dict[str, Any]) -> str:
+    tier = str(config.get(key, current[key])).strip() or current[key]
+    if tier not in ALLOWED_SERVICE_TIERS:
+        raise AppError(f"{key} must be 'default', 'flex', or 'priority'.")
+    return tier
+
+
 def glossary_strategy_for_config(config: dict[str, Any]) -> str:
     strategy = str(config.get("glossary_strategy", "full")).strip() or "full"
     return strategy if strategy in ALLOWED_GLOSSARY_STRATEGIES else "full"
@@ -217,7 +257,15 @@ def translation_concurrency_for_config(config: dict[str, Any]) -> int:
     value = config.get("translation_concurrency", DEFAULT_TRANSLATION_CONCURRENCY)
     if isinstance(value, bool) or not isinstance(value, int):
         return DEFAULT_TRANSLATION_CONCURRENCY
+    if value == UNLIMITED_TRANSLATION_CONCURRENCY:
+        return value
     return min(max(value, 1), MAX_TRANSLATION_CONCURRENCY)
+
+
+def translation_concurrency_limit(config: dict[str, Any]) -> float:
+    """The configured concurrency as a number to compare against; no limit is infinite."""
+    value = translation_concurrency_for_config(config)
+    return math.inf if value == UNLIMITED_TRANSLATION_CONCURRENCY else value
 
 
 def selected_translation_concurrency(config: dict[str, Any], current: dict[str, Any]) -> int:
@@ -225,10 +273,14 @@ def selected_translation_concurrency(config: dict[str, Any], current: dict[str, 
     if (
         isinstance(value, bool)
         or not isinstance(value, int)
-        or not 1 <= value <= MAX_TRANSLATION_CONCURRENCY
+        or not (
+            value == UNLIMITED_TRANSLATION_CONCURRENCY
+            or 1 <= value <= MAX_TRANSLATION_CONCURRENCY
+        )
     ):
         raise AppError(
-            f"translation_concurrency must be a whole number from 1 to {MAX_TRANSLATION_CONCURRENCY}."
+            f"translation_concurrency must be a whole number from 1 to {MAX_TRANSLATION_CONCURRENCY}, "
+            "or 0 for no limit."
         )
     return value
 
@@ -267,6 +319,15 @@ def normalize_models(value: Any) -> list[dict[str, str]]:
         seen.add(key)
         models.append({"model": model, "provider": provider})
     return models
+
+
+def added_selection(
+    model: str, provider: str, added_models: list[dict[str, str]]
+) -> tuple[str, str]:
+    """An OpenRouter model is only selected while it is in the added models list."""
+    if {"model": model, "provider": provider} in added_models:
+        return model, provider
+    return "", ""
 
 
 def normalize_preset_model(model: str, provider: str) -> tuple[str, str]:

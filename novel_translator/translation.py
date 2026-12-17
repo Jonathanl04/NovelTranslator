@@ -48,6 +48,11 @@ from .translation_responses import (
 state_lock = threading.Lock()
 TRANSLATION_JSON_RETRIES = 2
 RATE_LIMIT_RETRY_DELAY_SECONDS = 15
+# Flex requests that find no capacity are retried with growing waits, for up
+# to FLEX_CAPACITY_WAIT_SECONDS in all, before the chapter fails.
+FLEX_CAPACITY_RETRY_DELAYS = (30, 60, 120, 240, 300)
+FLEX_CAPACITY_WAIT_SECONDS = 30 * 60
+FLEX_CAPACITY_EXHAUSTED_MESSAGE = "Flex capacity stayed unavailable"
 
 def configured_api_call(
     call_api: Any,
@@ -61,6 +66,76 @@ def configured_api_call(
     codex_cache_key: str = "",
     reasoning_effort: str = "none",
     codex_fast_mode: bool = False,
+    service_tier: str = "default",
+    should_abort: Callable[[], bool] | None = None,
+) -> dict[str, Any]:
+    """Send one request, waiting out a Flex capacity shortage before giving up."""
+
+    def send() -> dict[str, Any]:
+        return _configured_api_call(
+            call_api,
+            api_key,
+            model,
+            messages,
+            provider,
+            backend,
+            codex_model,
+            output_schema,
+            codex_cache_key,
+            reasoning_effort,
+            codex_fast_mode,
+            service_tier,
+        )
+
+    if service_tier != "flex" or backend != "openrouter" or call_api is not call_openrouter:
+        return send()
+    waited = 0
+    attempt = 0
+    while True:
+        try:
+            return send()
+        except AppError as exc:
+            if not is_flex_capacity_error(str(exc)):
+                raise
+            delay = FLEX_CAPACITY_RETRY_DELAYS[min(attempt, len(FLEX_CAPACITY_RETRY_DELAYS) - 1)]
+            if waited + delay > FLEX_CAPACITY_WAIT_SECONDS:
+                # Not retryable, so the outer retry loop does not wait all over again.
+                raise AppError(
+                    f"{FLEX_CAPACITY_EXHAUSTED_MESSAGE} for {round(waited / 60)} minutes: {exc}",
+                    502,
+                ) from exc
+            log_activity("flex_capacity_wait", seconds=delay, reason=str(exc))
+            wait_or_abort(delay, should_abort)
+            waited += delay
+            attempt += 1
+
+
+def is_flex_capacity_error(message: str) -> bool:
+    """What OpenRouter returns when the Flex tier has no capacity: 429, 502 or 503."""
+    return any(is_http_error(message, status) for status in (429, 502, 503))
+
+
+def wait_or_abort(seconds: float, should_abort: Callable[[], bool] | None) -> None:
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if should_abort and should_abort():
+            raise AppError("Bulk translation aborted.", 409)
+        time.sleep(min(0.5, max(0.0, deadline - time.monotonic())))
+
+
+def _configured_api_call(
+    call_api: Any,
+    api_key: str,
+    model: str,
+    messages: list[dict[str, str]],
+    provider: str = "",
+    backend: str = "openrouter",
+    codex_model: str = "",
+    output_schema: dict[str, Any] | None = None,
+    codex_cache_key: str = "",
+    reasoning_effort: str = "none",
+    codex_fast_mode: bool = False,
+    service_tier: str = "default",
 ) -> dict[str, Any]:
     if call_api is call_openrouter and backend == "codex":
         if output_schema is None:
@@ -81,6 +156,7 @@ def configured_api_call(
             provider,
             output_schema=output_schema,
             reasoning_effort=reasoning_effort,
+            service_tier=service_tier,
         )
     if call_api is call_openrouter:
         return call_api(
@@ -89,6 +165,7 @@ def configured_api_call(
             messages,
             output_schema=output_schema,
             reasoning_effort=reasoning_effort,
+            service_tier=service_tier,
         )
     return call_api(api_key, model, messages)
 
@@ -178,11 +255,7 @@ def wait_before_retry(
     """Back off after HTTP 429 so concurrent bulk requests do not hammer the limit."""
     if not is_rate_limited(str(error)):
         return
-    deadline = time.monotonic() + RATE_LIMIT_RETRY_DELAY_SECONDS * (retry_index + 1)
-    while time.monotonic() < deadline:
-        if should_abort and should_abort():
-            raise AppError("Bulk translation aborted.", 409)
-        time.sleep(min(0.5, max(0.0, deadline - time.monotonic())))
+    wait_or_abort(RATE_LIMIT_RETRY_DELAY_SECONDS * (retry_index + 1), should_abort)
 
 
 @novel_work
@@ -261,6 +334,8 @@ def _populate_glossary_for_chapter(
                     codex_cache_key(novel, "glossary"),
                     config["glossary_reasoning_effort"],
                     config["codex_fast_mode"],
+                    config.get("glossary_service_tier", "default"),
+                    should_abort=should_abort,
                 )
             except AppError as exc:
                 # A cut-off stream is sent again, like a translation request.
@@ -414,6 +489,8 @@ def _translate_chapter(
                     codex_cache_key(novel, "translation"),
                     config["translation_reasoning_effort"],
                     config["codex_fast_mode"],
+                    config.get("translation_service_tier", "default"),
+                    should_abort=should_abort,
                 )
             except AppError as exc:
                 if not is_retryable_translation_request_error(exc) or retry_index == TRANSLATION_JSON_RETRIES:
@@ -461,6 +538,8 @@ def _translate_chapter(
                 FRAGMENT_REPLACEMENTS_SCHEMA,
                 reasoning_effort=config["translation_reasoning_effort"],
                 codex_fast_mode=config["codex_fast_mode"],
+                service_tier=config.get("translation_service_tier", "default"),
+                should_abort=should_abort,
             )
             if should_abort and should_abort():
                 raise AppError("Bulk translation aborted.", 409)
@@ -496,6 +575,8 @@ def _translate_chapter(
                 TRANSLATION_SCHEMA,
                 reasoning_effort=config["translation_reasoning_effort"],
                 codex_fast_mode=config["codex_fast_mode"],
+                service_tier=config.get("translation_service_tier", "default"),
+                should_abort=should_abort,
             )
             try:
                 parsed = parse_translation_response(repair_response, body)

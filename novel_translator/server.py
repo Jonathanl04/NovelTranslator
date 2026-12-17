@@ -382,6 +382,8 @@ class Handler(BaseHTTPRequestHandler):
                 "glossary_backend": saved["glossary_backend"],
                 "translation_reasoning_effort": saved["translation_reasoning_effort"],
                 "glossary_reasoning_effort": saved["glossary_reasoning_effort"],
+                "translation_service_tier": saved["translation_service_tier"],
+                "glossary_service_tier": saved["glossary_service_tier"],
                 "codex_fast_mode": saved["codex_fast_mode"],
                 "codex_wait_for_limit_reset": saved["codex_wait_for_limit_reset"],
                 "codex_translation_model": saved["codex_translation_model"],

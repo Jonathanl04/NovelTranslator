@@ -6,10 +6,14 @@ export type AddedModel = {
 export type OpenRouterProvider = {
   provider: string;
   name: string;
+  /** Opt-in tiers this provider offers for the model, beyond default. */
+  service_tiers: OptInServiceTier[];
 };
 
 export type LlmBackend = "openrouter" | "codex";
 export type ReasoningEffort = "none" | "low" | "medium" | "high";
+export type ServiceTier = "default" | "flex" | "priority";
+export type OptInServiceTier = Exclude<ServiceTier, "default">;
 export type GlossaryStrategy = "full" | "rolling";
 
 export type CodexAuth = {
@@ -67,6 +71,8 @@ export type Config = {
   glossary_backend: LlmBackend;
   translation_reasoning_effort: ReasoningEffort;
   glossary_reasoning_effort: ReasoningEffort;
+  translation_service_tier: ServiceTier;
+  glossary_service_tier: ServiceTier;
   codex_fast_mode: boolean;
   codex_wait_for_limit_reset: boolean;
   codex_translation_model: string;

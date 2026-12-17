@@ -278,6 +278,29 @@ class BulkPipelineSchedulingTests(unittest.TestCase):
         self.assertEqual(started, [f"{index:03d}.txt" for index in range(5)])
         self.assertEqual([item["status"] for item in state["items"]], ["done"] * 5)
 
+    def test_no_limit_translates_every_chapter_at_once(self):
+        count = 12
+        translating: list[str] = []
+        release = threading.Event()
+
+        def translate(novel, filename, on_glossary_ready=None, **kwargs):
+            on_glossary_ready([])
+            translating.append(filename)
+            self.assertTrue(release.wait(5))
+            return {"filename": filename}
+
+        self.start(translate, concurrency=0, count=count)
+        try:
+            deadline = time.time() + 5
+            while len(translating) < count and time.time() < deadline:
+                time.sleep(0.01)
+            # More than the largest fixed limit (8) translate together, none waiting.
+            self.assertEqual(len(translating), count)
+        finally:
+            release.set()
+        state = wait_until_idle("Book")
+        self.assertEqual([item["status"] for item in state["items"]], ["done"] * count)
+
     def test_glossary_steps_stay_within_window_of_oldest_unfinished_chapter(self):
         started: list[str] = []
         release = threading.Event()
@@ -417,12 +440,15 @@ class ConcurrencyConfigTests(unittest.TestCase):
                 self.assertEqual(config_module.load_config()["translation_concurrency"], 4)
                 path.write_text(json.dumps({"translation_concurrency": 50}), encoding="utf-8")
                 self.assertEqual(config_module.load_config()["translation_concurrency"], 8)
-                for invalid in (0, 9, "3", True):
+                for invalid in (-1, 9, "3", True):
                     with self.assertRaises(AppError):
                         config_module.save_config({"translation_concurrency": invalid})
                 saved = config_module.save_config({"translation_concurrency": 5})
                 self.assertEqual(saved["translation_concurrency"], 5)
                 self.assertEqual(config_module.public_config()["translation_concurrency"], 5)
+                unlimited = config_module.save_config({"translation_concurrency": 0})
+                self.assertEqual(unlimited["translation_concurrency"], 0)
+                self.assertEqual(config_module.load_config()["translation_concurrency"], 0)
 
 
 class RateLimitRetryTests(unittest.TestCase):
