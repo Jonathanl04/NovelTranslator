@@ -252,6 +252,26 @@ export function SettingsPage({
     await onSaveConfig(patch);
   }
 
+  /** Moves an added model to another provider, and any step using it along with it. */
+  function changeAddedModelProvider(index: number, provider: string) {
+    const current = config.added_models[index];
+    if (!current || current.provider === provider) return;
+    const moved = { model: current.model, provider };
+    const others = config.added_models.filter((_, itemIndex) => itemIndex !== index);
+    // Already added on that provider: the two entries become one.
+    const added_models = others.some((item) => item.model === moved.model && item.provider === provider)
+      ? others
+      : config.added_models.map((item, itemIndex) => (itemIndex === index ? moved : item));
+    const patch: Partial<Config> = { added_models };
+    for (const kind of ["glossary", "translation"] as const) {
+      if (config[`${kind}_model`] === current.model && config[`${kind}_provider`] === current.provider) {
+        patch[`${kind}_provider`] = provider;
+      }
+    }
+    onConfigChange(patch);
+    onSaveConfig(patch);
+  }
+
   function removeAddedModel(index: number) {
     const added_models = config.added_models.filter((_, itemIndex) => itemIndex !== index);
     onConfigChange({ added_models });
@@ -427,6 +447,7 @@ export function SettingsPage({
             models={config.added_models}
             onAdd={addModel}
             onRemove={removeAddedModel}
+            onChangeProvider={changeAddedModelProvider}
           />
         </SettingsSection>
 
@@ -994,6 +1015,48 @@ function AddedModelTiers({ model, provider }: { model: string; provider: string 
   return availability.status === "ready" ? <TierBadges tiers={availability.tiers} /> : null;
 }
 
+/** Switches an added model's provider; the choices are cheapest first, with their estimated cost. */
+function AddedModelProviderPicker({
+  model,
+  provider,
+  onChange,
+}: {
+  model: string;
+  provider: string;
+  onChange: (provider: string) => void;
+}) {
+  const [providers, setProviders] = useState<OpenRouterProviderCost[] | null>(null);
+  useEffect(() => {
+    let active = true;
+    setProviders(null);
+    modelProviders(model)
+      .then((items) => { if (active) setProviders(items); })
+      .catch(() => { if (active) setProviders([]); });
+    return () => { active = false; };
+  }, [model]);
+  const options = providers ?? [];
+  const listed = options.some((item) => item.provider === provider);
+  return (
+    <Select value={provider} onValueChange={onChange} disabled={!options.length}>
+      <SelectTrigger size="sm" className="max-w-56 bg-background" aria-label={`Provider for ${model}`}>
+        <SelectValue>{provider}</SelectValue>
+      </SelectTrigger>
+      <SelectContent>
+        {listed ? null : <SelectItem value={provider}>{provider}</SelectItem>}
+        {options.map((item) => (
+          <SelectItem key={item.provider} value={item.provider}>
+            <span className="truncate">{item.provider}</span>
+            <span className={isFp4(item.quantization) ? "text-destructive" : "text-muted-foreground"}>{item.quantization === "unknown" ? "quant ?" : item.quantization}</span>
+            {item.cost_per_chapter !== null ? (
+              <span className="text-muted-foreground tabular-nums">{formatEstimate(item.cost_per_chapter)}</span>
+            ) : null}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
+  );
+}
+
 function AddedModelCost({ model, provider }: { model: string; provider: string }) {
   const cost = useProviderCost(model, provider);
   if (!cost) return null;
@@ -1034,10 +1097,12 @@ function ModelLibrary({
   models,
   onAdd,
   onRemove,
+  onChangeProvider,
 }: {
   models: AddedModel[];
   onAdd: (model: AddedModel) => void;
   onRemove: (index: number) => void;
+  onChangeProvider: (index: number, provider: string) => void;
 }) {
   const [query, setQuery] = useState("");
   const [searched, setSearched] = useState("");
@@ -1074,7 +1139,11 @@ function ModelLibrary({
           {models.map((item, index) => (
             <li key={`${item.provider}:${item.model}`} className="flex min-w-0 flex-wrap items-center gap-2 px-3 py-2 text-sm">
               <span className="min-w-0 flex-1 truncate font-medium">{item.model}</span>
-              <Badge variant="secondary">{item.provider}</Badge>
+              <AddedModelProviderPicker
+                model={item.model}
+                provider={item.provider}
+                onChange={(provider) => onChangeProvider(index, provider)}
+              />
               <AddedModelTiers model={item.model} provider={item.provider} />
               <AddedModelCost model={item.model} provider={item.provider} />
               <Button
