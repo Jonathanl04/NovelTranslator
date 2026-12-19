@@ -14,7 +14,7 @@ from unittest.mock import patch
 from urllib.error import HTTPError
 
 import app
-from novel_translator import openrouter, settings
+from novel_translator import openrouter, settings, translation
 from novel_translator.codex_backend import (
     CODEX_PREMATURE_RESPONSE_MESSAGE,
     CODEX_TIMEOUT_MESSAGE,
@@ -128,7 +128,7 @@ class TranslatorAppTests(unittest.TestCase):
                 app.AppError("OpenRouter request failed: HTTP 503", 502)
             )
         )
-        self.assertFalse(
+        self.assertTrue(
             is_retryable_translation_request_error(
                 app.AppError("Codex request failed: HTTP 502 bad gateway", 502)
             )
@@ -2690,7 +2690,7 @@ class TranslatorAppTests(unittest.TestCase):
                 settings, "GLOSSARY_PATH", global_glossary
             ), patch.object(
                 settings, "GLOSSARY_ROOT", glossaries
-            ):
+            ), patch.object(translation, "REQUEST_RETRY_DELAY_SECONDS", 0):
                 result = app.translate_chapter(
                     "Book", "001_第1章.txt", fake_call, populate_glossary=False
                 )
@@ -2915,7 +2915,7 @@ class TranslatorAppTests(unittest.TestCase):
                 settings, "GLOSSARY_PATH", global_glossary
             ), patch.object(
                 settings, "GLOSSARY_ROOT", glossaries
-            ):
+            ), patch.object(translation, "REQUEST_RETRY_DELAY_SECONDS", 0):
                 result = app.translate_chapter(
                     "Book", "001_第1章.txt", fake_call, populate_glossary=False
                 )

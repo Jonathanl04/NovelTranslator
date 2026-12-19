@@ -7,6 +7,10 @@ from .source_language import contains_source_language_text, source_language_frag
 INVALID_TRANSLATION_JSON_MESSAGE = 'Model message was not valid translation JSON.'
 INVALID_GLOSSARY_JSON_MESSAGE = 'Model message was not valid glossary JSON.'
 INCOMPLETE_TRANSLATION_MESSAGE = 'Model returned an incomplete translation.'
+SOURCE_LANGUAGE_LEFT_MESSAGE = "Translation still contains Chinese or Korean source-language text"
+# Valid JSON that lacks a required field (or leaves it empty) starts with these.
+MISSING_TRANSLATION_FIELD_MESSAGE = "Translation JSON is missing"
+MISSING_GLOSSARY_FIELD_MESSAGE = "Glossary JSON is missing"
 MIN_SOURCE_LENGTH_FOR_INCOMPLETE_TRANSLATION_CHECK = 200
 MIN_TRANSLATION_TO_SOURCE_RATIO = 0.8
 MIN_TRANSLATION_LENGTH_FOR_FULL_CHAPTER = 200
@@ -25,16 +29,13 @@ def parse_translation_response(data: dict[str, Any], source_body: str = "") -> d
     title = data.get("translated_title")
     body = data.get("translated_body")
     if not isinstance(title, str) or not title.strip():
-        raise AppError("Translation JSON is missing translated_title.", 502)
+        raise AppError(f"{MISSING_TRANSLATION_FIELD_MESSAGE} translated_title.", 502)
     if not isinstance(body, str) or not body.strip():
-        raise AppError("Translation JSON is missing translated_body.", 502)
+        raise AppError(f"{MISSING_TRANSLATION_FIELD_MESSAGE} translated_body.", 502)
     if is_incomplete_translation_body(source_body, body):
         raise AppError(INCOMPLETE_TRANSLATION_MESSAGE, 502)
     if contains_source_language_text(title) or contains_source_language_text(body):
-        raise AppError(
-            "Translation still contains Chinese or Korean source-language text; not saving partial output.",
-            502,
-        )
+        raise AppError(f"{SOURCE_LANGUAGE_LEFT_MESSAGE}; not saving partial output.", 502)
 
     return {
         "translated_title": title.strip(),
@@ -119,6 +120,22 @@ Do not include explanations or Markdown.
     return [
         *translation_messages,
         {"role": "assistant", "content": invalid_json},
+        {"role": "user", "content": user},
+    ]
+
+
+def build_missing_translation_field_retry_messages(
+    translation_messages: list[dict[str, str]], reply: str, problem: str
+) -> list[dict[str, str]]:
+    user = f"""
+The previous message was JSON, but it could not be used: {problem}
+Please resend the complete translation of the whole chapter as valid JSON only.
+Both translated_title and translated_body must be present and must not be empty.
+Do not include explanations or Markdown.
+""".strip()
+    return [
+        *translation_messages,
+        {"role": "assistant", "content": reply},
         {"role": "user", "content": user},
     ]
 
@@ -212,7 +229,7 @@ def parse_glossary_response(data: dict[str, Any]) -> list[dict[str, Any]]:
 
     updates = data.get("glossary_updates")
     if not isinstance(updates, list):
-        raise AppError("Glossary JSON is missing glossary_updates.", 502)
+        raise AppError(f"{MISSING_GLOSSARY_FIELD_MESSAGE} glossary_updates.", 502)
     return [item for item in updates if isinstance(item, dict)]
 
 

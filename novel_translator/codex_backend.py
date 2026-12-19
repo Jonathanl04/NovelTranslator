@@ -24,6 +24,9 @@ CODEX_TIMEOUT_MESSAGE = "Codex request timed out."
 CODEX_PREMATURE_RESPONSE_MESSAGE = "Codex request failed: Response ended prematurely"
 CODEX_INCOMPLETE_STREAM_MESSAGE = "Codex response stream ended before completion."
 CODEX_CONNECTION_LOST_MESSAGE = "Codex connection was lost:"
+CODEX_OVERLOADED_MESSAGE = "Codex servers are overloaded:"
+# Error codes Codex sends mid-stream when it is too busy to finish a response.
+CODEX_OVERLOADED_CODES = frozenset({"server_is_overloaded", "slow_down"})
 CODEX_RESPONSES_URL = "https://chatgpt.com/backend-api/codex/responses"
 CODEX_INSTRUCTIONS = "Follow the developer instructions and return only the requested JSON."
 FIXED_CODEX_MODELS: tuple[dict[str, Any], ...] = ()
@@ -694,6 +697,8 @@ def parse_codex_sse(response: Any) -> dict[str, Any]:
             limit_error = usage_limit_from_error(codex_event_error_object(event))
             if limit_error is not None:
                 raise limit_error
+            if is_codex_overloaded_error(codex_event_error_object(event)):
+                raise AppError(f"{CODEX_OVERLOADED_MESSAGE} {codex_event_error(event)}", 503)
             raise AppError(f"Codex request failed: {codex_event_error(event)}", 502)
     if not completed:
         raise AppError(CODEX_INCOMPLETE_STREAM_MESSAGE, 502)
@@ -715,6 +720,16 @@ def parse_codex_sse(response: Any) -> dict[str, Any]:
 
 def codex_event_error_object(event: dict[str, Any]) -> Any:
     return event.get("error") or (event.get("response") or {}).get("error") or event
+
+
+def is_codex_overloaded_error(error: Any) -> bool:
+    """Whether a stream error says the servers are busy, not that the request is bad."""
+    if not isinstance(error, dict):
+        return "overloaded" in str(error).lower()
+    codes = {str(error.get(key) or "") for key in ("code", "type")}
+    return bool(codes & CODEX_OVERLOADED_CODES) or "overloaded" in str(
+        error.get("message") or ""
+    ).lower()
 
 
 def codex_event_error(event: dict[str, Any]) -> str:

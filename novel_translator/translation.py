@@ -6,14 +6,8 @@ from typing import Any, Callable
 
 from .chapters import source_path, split_chapter, write_translation
 from .config import load_config
-from .codex_backend import (
-    CODEX_CONNECTION_LOST_MESSAGE,
-    CODEX_INCOMPLETE_STREAM_MESSAGE,
-    CODEX_PREMATURE_RESPONSE_MESSAGE,
-    CODEX_TIMEOUT_MESSAGE,
-    call_codex,
-)
-from .openrouter import OPENROUTER_TIMEOUT_MESSAGE, call_openrouter
+from .codex_backend import CodexUsageLimitError, call_codex
+from .openrouter import call_openrouter
 from .errors import AppError
 from .activity_log import log_activity, usage_fields
 from .failure_log import log_llm_failure
@@ -29,15 +23,20 @@ from .translation_prompts import (
     build_glossary_messages,
     build_invalid_glossary_json_retry_messages,
     build_messages,
+    build_missing_glossary_field_retry_messages,
 )
 from .translation_responses import (
     INCOMPLETE_TRANSLATION_MESSAGE,
     INVALID_GLOSSARY_JSON_MESSAGE,
     INVALID_TRANSLATION_JSON_MESSAGE,
+    MISSING_GLOSSARY_FIELD_MESSAGE,
+    MISSING_TRANSLATION_FIELD_MESSAGE,
+    SOURCE_LANGUAGE_LEFT_MESSAGE,
     apply_fragment_replacements,
     build_fragment_repair_messages,
     build_incomplete_translation_retry_messages,
     build_invalid_translation_json_retry_messages,
+    build_missing_translation_field_retry_messages,
     build_repair_messages,
     context_window,
     parse_fragment_replacements,
@@ -48,6 +47,9 @@ from .translation_responses import (
 state_lock = threading.Lock()
 TRANSLATION_JSON_RETRIES = 2
 RATE_LIMIT_RETRY_DELAY_SECONDS = 15
+# Any other failed request waits 30s, then 60s, before it is sent again: long
+# enough for an overloaded server or a dropped connection to recover.
+REQUEST_RETRY_DELAY_SECONDS = 30
 # Flex requests that find no capacity are retried with growing waits, for up
 # to FLEX_CAPACITY_WAIT_SECONDS in all, before the chapter fails.
 FLEX_CAPACITY_RETRY_DELAYS = (30, 60, 120, 240, 300)
@@ -231,19 +233,19 @@ def is_abort_error(error: BaseException) -> bool:
 
 
 def is_retryable_translation_request_error(error: AppError) -> bool:
-    message = str(error)
-    return (
-        OPENROUTER_TIMEOUT_MESSAGE in message
-        or CODEX_TIMEOUT_MESSAGE in message
-        or CODEX_PREMATURE_RESPONSE_MESSAGE in message
-        or CODEX_INCOMPLETE_STREAM_MESSAGE in message
-        or message.startswith(CODEX_CONNECTION_LOST_MESSAGE)
-        or is_retryable_service_unavailable(message)
-    )
+    """Every failed request is sent again, except when retrying cannot help.
 
-
-def is_retryable_service_unavailable(message: str) -> bool:
-    return is_http_error(message, 503) or is_rate_limited(message)
+    Those are a used-up Codex usage window (waited out elsewhere, or reported
+    so the user can wait), Flex capacity that has already been waited on for
+    the whole allowance, an abort, and errors raised before anything was sent,
+    such as a bad setting. Failures from a server, whatever they say, are
+    reported with status 502 or 503.
+    """
+    if isinstance(error, CodexUsageLimitError) or is_abort_error(error):
+        return False
+    if str(error).startswith(FLEX_CAPACITY_EXHAUSTED_MESSAGE):
+        return False
+    return error.status >= 500
 
 
 def is_rate_limited(message: str) -> bool:
@@ -264,10 +266,14 @@ def is_http_error(message: str, status: int) -> bool:
 def wait_before_retry(
     error: AppError, retry_index: int, should_abort: Callable[[], bool] | None
 ) -> None:
-    """Back off after HTTP 429 so concurrent bulk requests do not hammer the limit."""
-    if not is_rate_limited(str(error)):
-        return
-    wait_or_abort(RATE_LIMIT_RETRY_DELAY_SECONDS * (retry_index + 1), should_abort)
+    """Wait longer before each retry, so concurrent bulk requests do not hammer a
+    service that is already struggling."""
+    delay = (
+        RATE_LIMIT_RETRY_DELAY_SECONDS
+        if is_rate_limited(str(error))
+        else REQUEST_RETRY_DELAY_SECONDS
+    )
+    wait_or_abort(delay * (retry_index + 1), should_abort)
 
 
 @novel_work
@@ -365,12 +371,19 @@ def _populate_glossary_for_chapter(
                 break
             except AppError as exc:
                 log_parse_failure("glossary_parse_error", model_label, retry_messages, api_response, exc)
-                if INVALID_GLOSSARY_JSON_MESSAGE not in str(exc) or retry_index == TRANSLATION_JSON_RETRIES:
+                if retry_index == TRANSLATION_JSON_RETRIES:
                     raise
                 log_activity("retry", reason=str(exc))
-                retry_messages = build_invalid_glossary_json_retry_messages(
-                    retry_messages, response_message_content(api_response)
-                )
+                # Invalid JSON or a missing field is answered with a request to
+                # fix it; an answer with no content is asked for again unchanged.
+                if INVALID_GLOSSARY_JSON_MESSAGE in str(exc):
+                    retry_messages = build_invalid_glossary_json_retry_messages(
+                        retry_messages, response_message_content(api_response)
+                    )
+                elif MISSING_GLOSSARY_FIELD_MESSAGE in str(exc):
+                    retry_messages = build_missing_glossary_field_retry_messages(
+                        retry_messages, response_message_content(api_response), str(exc)
+                    )
     except AppError:
         raise
     if should_abort and should_abort():
@@ -523,23 +536,29 @@ def _translate_chapter(
                 break
             except AppError as exc:
                 log_parse_failure("translation_parse_error", model_label, retry_messages, api_response, exc)
+                # Leftover source text has its own repair below.
                 if (
-                    INVALID_TRANSLATION_JSON_MESSAGE not in str(exc)
-                    and INCOMPLETE_TRANSLATION_MESSAGE not in str(exc)
-                ) or retry_index == TRANSLATION_JSON_RETRIES:
+                    SOURCE_LANGUAGE_LEFT_MESSAGE in str(exc)
+                    or retry_index == TRANSLATION_JSON_RETRIES
+                ):
                     raise
                 log_activity("retry", reason=str(exc))
-                retry_content = response_message_content(api_response)
+                # An answer with no content has nothing to show back, so it is
+                # asked for again unchanged; the others are sent back to fix.
                 if INCOMPLETE_TRANSLATION_MESSAGE in str(exc):
                     retry_messages = build_incomplete_translation_retry_messages(
-                        retry_messages, retry_content
+                        retry_messages, response_message_content(api_response)
                     )
-                else:
+                elif INVALID_TRANSLATION_JSON_MESSAGE in str(exc):
                     retry_messages = build_invalid_translation_json_retry_messages(
-                        retry_messages, retry_content
+                        retry_messages, response_message_content(api_response)
+                    )
+                elif MISSING_TRANSLATION_FIELD_MESSAGE in str(exc):
+                    retry_messages = build_missing_translation_field_retry_messages(
+                        retry_messages, response_message_content(api_response), str(exc)
                     )
     except AppError as exc:
-        if "still contains Chinese or Korean source-language text" not in str(exc):
+        if SOURCE_LANGUAGE_LEFT_MESSAGE not in str(exc):
             raise
         draft_json = response_message_content(api_response)
         update_log_context(kind="fragment_repair", attempt=1)

@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from novel_translator import bulk_translate, config as config_module, settings, translation
+from novel_translator import bulk_translate, codex_backend, config as config_module, settings, translation
 from novel_translator.errors import AppError
 
 TERMS = ["太玄", "青云", "紫霄", "玄冥", "天枢", "星河"]
@@ -476,6 +476,121 @@ class RateLimitRetryTests(unittest.TestCase):
         self.assertEqual(call.call_count, 2)
         self.assertEqual(call.call_args_list[0], call.call_args_list[1])
 
+    def test_overloaded_translation_is_retried_after_growing_waits(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "Book" / "source"
+            source.mkdir(parents=True)
+            (source / "001.txt").write_text("Title\n天", encoding="utf-8")
+            overloaded = AppError(
+                f"{codex_backend.CODEX_OVERLOADED_MESSAGE} Our servers are currently overloaded.", 503
+            )
+            call = Mock(
+                side_effect=[
+                    overloaded,
+                    overloaded,
+                    {"translated_title": "Title", "translated_body": "Sky."},
+                ]
+            )
+            waits = []
+            with patch.multiple(
+                settings, DATA_ROOT=root, OUTPUT_ROOT=root, TRANSLATED_ROOT=root, GLOSSARY_ROOT=root
+            ), patch.object(
+                translation, "load_config", return_value=base_config("full", 3)
+            ), patch.object(
+                translation, "wait_or_abort", side_effect=lambda seconds, _abort: waits.append(seconds)
+            ):
+                result = translation.translate_chapter(
+                    "Book", "001.txt", call, populate_glossary=False
+                )
+        self.assertIn("Sky.", result["translated"])
+        self.assertEqual(call.call_count, 3)
+        delay = translation.REQUEST_RETRY_DELAY_SECONDS
+        self.assertEqual(waits, [delay, 2 * delay])
+
+    def run_translation(self, call, populate_glossary=False):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "Book" / "source"
+            source.mkdir(parents=True)
+            (source / "001.txt").write_text("Title\n天", encoding="utf-8")
+            with patch.multiple(
+                settings, DATA_ROOT=root, OUTPUT_ROOT=root, TRANSLATED_ROOT=root, GLOSSARY_ROOT=root
+            ), patch.object(
+                translation, "load_config", return_value=base_config("full", 3)
+            ), patch.object(translation, "REQUEST_RETRY_DELAY_SECONDS", 0):
+                return translation.translate_chapter(
+                    "Book", "001.txt", call, populate_glossary=populate_glossary
+                )
+
+    def test_any_server_error_uses_up_both_retries(self):
+        for error in (
+            AppError("Codex request failed: HTTP 502 bad gateway", 502),
+            AppError("Codex request failed: something new went wrong", 502),
+            AppError("OpenRouter request failed: HTTP 400 bad request", 502),
+        ):
+            with self.subTest(error=str(error)):
+                call = Mock(side_effect=error)
+                with self.assertRaises(AppError) as raised:
+                    self.run_translation(call)
+                self.assertIs(raised.exception, error)
+                self.assertEqual(call.call_count, translation.TRANSLATION_JSON_RETRIES + 1)
+
+    def test_limits_and_local_errors_are_not_retried(self):
+        for error in (
+            codex_backend.CodexUsageLimitError(None),
+            AppError(f"{translation.FLEX_CAPACITY_EXHAUSTED_MESSAGE} for 30 minutes: HTTP 503", 502),
+            AppError("Reasoning effort must be 'none', 'low', 'medium', or 'high'."),
+        ):
+            with self.subTest(error=str(error)):
+                call = Mock(side_effect=error)
+                with self.assertRaises(AppError):
+                    self.run_translation(call)
+                self.assertEqual(call.call_count, 1)
+
+    def test_translation_missing_a_field_is_sent_back_to_fix(self):
+        call = Mock(
+            side_effect=[
+                {"translated_title": "Title"},
+                {"translated_title": "Title", "translated_body": "Sky."},
+            ]
+        )
+        result = self.run_translation(call)
+        self.assertIn("Sky.", result["translated"])
+        self.assertEqual(call.call_count, 2)
+        first, second = (c.args[2] for c in call.call_args_list)
+        self.assertEqual(second[: len(first)], first)
+        self.assertEqual(second[-2], {"role": "assistant", "content": '{"translated_title": "Title"}'})
+        self.assertIn("missing translated_body", second[-1]["content"])
+
+    def test_glossary_missing_its_field_is_sent_back_to_fix(self):
+        call = Mock(
+            side_effect=[
+                {"something_else": []},
+                {"glossary_updates": []},
+                {"translated_title": "Title", "translated_body": "Sky."},
+            ]
+        )
+        result = self.run_translation(call, populate_glossary=True)
+        self.assertIn("Sky.", result["translated"])
+        self.assertEqual(call.call_count, 3)
+        first, second = (c.args[2] for c in call.call_args_list[:2])
+        self.assertEqual(second[: len(first)], first)
+        self.assertEqual(second[-2]["role"], "assistant")
+        self.assertIn("missing glossary_updates", second[-1]["content"])
+
+    def test_answer_without_content_is_asked_for_again_unchanged(self):
+        call = Mock(
+            side_effect=[
+                {"choices": []},
+                {"translated_title": "Title", "translated_body": "Sky."},
+            ]
+        )
+        result = self.run_translation(call)
+        self.assertIn("Sky.", result["translated"])
+        self.assertEqual(call.call_count, 2)
+        self.assertEqual(call.call_args_list[0], call.call_args_list[1])
+
     def test_cut_off_glossary_request_is_retried(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -484,14 +599,16 @@ class RateLimitRetryTests(unittest.TestCase):
             (source / "001.txt").write_text("Title\n天", encoding="utf-8")
             call = Mock(
                 side_effect=[
-                    AppError(translation.CODEX_INCOMPLETE_STREAM_MESSAGE, 502),
+                    AppError(codex_backend.CODEX_INCOMPLETE_STREAM_MESSAGE, 502),
                     {"glossary_updates": []},
                     {"translated_title": "Title", "translated_body": "Sky."},
                 ]
             )
             with patch.multiple(
                 settings, DATA_ROOT=root, OUTPUT_ROOT=root, TRANSLATED_ROOT=root, GLOSSARY_ROOT=root
-            ), patch.object(translation, "load_config", return_value=base_config("full", 3)):
+            ), patch.object(
+                translation, "load_config", return_value=base_config("full", 3)
+            ), patch.object(translation, "REQUEST_RETRY_DELAY_SECONDS", 0):
                 result = translation.translate_chapter("Book", "001.txt", call, populate_glossary=True)
         self.assertIn("Sky.", result["translated"])
         self.assertEqual(call.call_count, 3)

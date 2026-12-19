@@ -10,6 +10,7 @@ from unittest.mock import patch
 from novel_translator import bulk_translate, codex_backend, settings
 from novel_translator.codex_backend import (
     CODEX_INCOMPLETE_STREAM_MESSAGE,
+    CODEX_OVERLOADED_MESSAGE,
     CodexService,
     parse_codex_sse,
     CodexUsageLimitError,
@@ -91,11 +92,24 @@ class StreamInterruptionTests(unittest.TestCase):
                 with self.assertRaises(CodexUsageLimitError):
                     parse_codex_sse(stream)
 
-    def test_other_stream_failures_stay_ordinary_errors(self):
+    def test_other_stream_failures_are_ordinary_retried_errors(self):
         stream = sse('{"type":"response.failed","response":{"error":{"code":"server_error","message":"boom"}}}')
         with self.assertRaises(AppError) as raised:
             parse_codex_sse(stream)
         self.assertNotIsInstance(raised.exception, CodexUsageLimitError)
+        self.assertTrue(is_retryable_translation_request_error(raised.exception))
+
+    def test_overloaded_stream_failures_are_retried(self):
+        for event in (
+            '{"type":"response.failed","response":{"error":{"code":"server_is_overloaded","message":"busy"}}}',
+            '{"type":"error","error":{"type":"slow_down","message":"busy"}}',
+            '{"type":"error","error":{"message":"Our servers are currently overloaded. Please try again later."}}',
+        ):
+            with self.subTest(event=event):
+                with self.assertRaises(AppError) as raised:
+                    parse_codex_sse(sse('{"type":"response.output_text.delta","delta":"{"}', event))
+                self.assertTrue(str(raised.exception).startswith(CODEX_OVERLOADED_MESSAGE))
+                self.assertTrue(is_retryable_translation_request_error(raised.exception))
 
     def test_stream_closed_before_completion_is_retried(self):
         with self.assertRaises(AppError) as raised:

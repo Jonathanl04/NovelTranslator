@@ -137,6 +137,22 @@ Chapter body:
     return [{"role": "system", "content": build_cached_prefix(glossary)}, {"role": "user", "content": user}]
 
 
+def build_missing_glossary_field_retry_messages(
+    glossary_messages: list[dict[str, str]], reply: str, problem: str
+) -> list[dict[str, str]]:
+    user = f"""
+The previous message was JSON, but it could not be used: {problem}
+Please resend the glossary extraction as valid JSON only.
+Return exactly the same schema, with glossary_updates as a list (empty if there are no new terms).
+Do not include explanations or Markdown.
+""".strip()
+    return [
+        *glossary_messages,
+        {"role": "assistant", "content": reply},
+        {"role": "user", "content": user},
+    ]
+
+
 def build_invalid_glossary_json_retry_messages(
     glossary_messages: list[dict[str, str]], invalid_json: str
 ) -> list[dict[str, str]]:

@@ -124,7 +124,7 @@ class TranslationLoggingTests(unittest.TestCase):
     def test_final_failure_is_logged_once_and_abort_is_not(self):
         with patch.object(
             translation, "call_codex", Mock(side_effect=AppError("Codex request failed: HTTP 400 bad", 502))
-        ):
+        ), patch.object(translation, "REQUEST_RETRY_DELAY_SECONDS", 0):
             with self.assertRaises(AppError):
                 translation.translate_chapter("Book", "001.txt", populate_glossary=False)
             with self.assertRaises(AppError):
@@ -132,8 +132,12 @@ class TranslationLoggingTests(unittest.TestCase):
                     "Book", "001.txt", populate_glossary=False, should_abort=lambda: True
                 )
         activity = read_jsonl(self.activity_log)
-        self.assertEqual([entry["event"] for entry in activity], ["chapter_failed"])
-        self.assertIn("HTTP 400", activity[0]["error"])
+        # Both retries are used up before the chapter fails, once.
+        self.assertEqual(
+            [entry["event"] for entry in activity], ["retry", "retry", "chapter_failed"]
+        )
+        self.assertEqual(activity[2]["attempt"], 3)
+        self.assertIn("HTTP 400", activity[2]["error"])
 
 
 class CodexRequestErrorLoggingTests(unittest.TestCase):
