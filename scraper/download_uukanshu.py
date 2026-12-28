@@ -13,7 +13,14 @@ import requests
 from bs4 import BeautifulSoup
 from scrapling.fetchers import StealthyFetcher
 
-from scraper.library import has_cover, save_source_url, validate_chapter_range
+from scraper.library import (
+    has_cover,
+    join_chapter_parts,
+    order_chapter_links,
+    save_source_url,
+    select_chapters,
+    validate_chapter_range,
+)
 
 DATA_ROOT = Path(os.environ.get("NOVEL_TRANSLATOR_DATA_DIR", "data"))
 OUTPUT_ROOT = Path(os.environ.get("NOVEL_TRANSLATOR_OUTPUT_ROOT", DATA_ROOT))
@@ -287,8 +294,7 @@ def extract_chapter_links(index_text: str, book_id: str) -> list[tuple[int, str,
     if not links:
         raise RuntimeError("No chapter links were found on the index page.")
 
-    links.sort(key=lambda item: item[0])
-    return links
+    return order_chapter_links(links)
 
 
 def extract_chapter_text(page_text: str, fallback_title: str) -> tuple[str, str]:
@@ -350,9 +356,7 @@ def download_range(
     cover_url = extract_cover_url(index_text, url)
     chapters = extract_chapter_links(index_text, book_id)
 
-    selected = [item for item in chapters if start <= item[0] <= end]
-    if not selected:
-        raise RuntimeError("No chapters matched the requested range.")
+    selected = select_chapters(chapters, start, end)
 
     book_output_dir = output_root / book_name / "source"
     book_output_dir.mkdir(parents=True, exist_ok=True)
@@ -371,8 +375,9 @@ def download_range(
         download_cover(cover_url, book_output_dir, url)
 
     files: list[str] = []
-    for index, (source_number, fallback_title, chapter_url) in enumerate(selected, start=1):
+    for index, (source_number, links) in enumerate(selected, start=1):
         chapter_number = source_number + chapter_offset
+        fallback_title = links[0][0]
         if progress:
             progress(
                 {
@@ -383,8 +388,9 @@ def download_range(
                     "novel": book_name,
                 }
             )
-        page_text = fetch_text(chapter_url)
-        title, content = extract_chapter_text(page_text, fallback_title)
+        title, content = join_chapter_parts(
+            [extract_chapter_text(fetch_text(part_url), part_title) for part_title, part_url in links]
+        )
         file_name = f"{chapter_number:03d}_{safe_name(title)}.txt"
         remove_existing_chapter_files(book_output_dir, chapter_number)
         (book_output_dir / file_name).write_text(f"{title}\n\n{content}\n", encoding="utf-8")

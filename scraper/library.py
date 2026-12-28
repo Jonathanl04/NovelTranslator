@@ -4,9 +4,16 @@ from __future__ import annotations
 
 import json
 import time
+from bisect import bisect_left
+from collections import Counter
 from pathlib import Path
 
 MAX_SOURCE_HISTORY = 20
+# More chapters than this under one number means the site restarts its numbering
+# (say, for each volume), which title numbers cannot tell apart.
+MAX_PARTS_PER_CHAPTER = 10
+
+ChapterLink = tuple[int, str, str]
 
 
 def read_metadata(book_dir: Path) -> dict[str, object]:
@@ -90,3 +97,86 @@ def validate_chapter_range(start: int, end: int, chapter_offset: int) -> None:
 
 def has_cover(output_dir: Path) -> bool:
     return any(output_dir.glob("cover.*"))
+
+
+def order_chapter_links(links: list[ChapterLink]) -> list[ChapterLink]:
+    """Sort (number, title, url) links, given in page order, by chapter number.
+
+    Authors sometimes misnumber a chapter, so a number read from the title can
+    belong to two chapters. The one that fits the page's running order keeps
+    the number; the other takes the number of the chapter it follows on the
+    page, so it stays in story order and neither replaces the other.
+    """
+    counts = Counter(number for number, _, _ in links)
+    if len(counts) == len(links):
+        return sorted(links, key=lambda item: item[0])
+
+    pairs = list(zip(links, links[1:]))
+    descending = sum(a[0] > b[0] for a, b in pairs) > sum(a[0] < b[0] for a, b in pairs)
+    ordered = list(reversed(links)) if descending else list(links)
+    in_sequence = _longest_increasing_run([number for number, _, _ in ordered])
+
+    # A number whose chapters are all out of sequence still belongs to one of them.
+    owners = {ordered[index][0]: index for index in in_sequence}
+    for index, (number, _, _) in enumerate(ordered):
+        owners.setdefault(number, index)
+
+    result: list[ChapterLink] = []
+    previous = ordered[min(in_sequence)][0]
+    for index, (number, title, url) in enumerate(ordered):
+        if owners[number] == index:
+            result.append((number, title, url))
+            if index in in_sequence:
+                previous = number
+        elif title != ordered[owners[number]][1]:  # Not just the same chapter listed twice.
+            result.append((previous, title, url))
+    owner_urls = {ordered[index][2] for index in owners.values()}
+    # Within a number, its own chapter comes first; the sort keeps page order for the rest.
+    return sorted(result, key=lambda item: (item[0], item[2] not in owner_urls))
+
+
+def _longest_increasing_run(numbers: list[int]) -> set[int]:
+    """Indexes of a longest strictly increasing subsequence."""
+    tails: list[int] = []
+    tail_indexes: list[int] = []
+    before: list[int | None] = []
+    for index, number in enumerate(numbers):
+        length = bisect_left(tails, number)
+        before.append(tail_indexes[length - 1] if length else None)
+        if length == len(tails):
+            tails.append(number)
+            tail_indexes.append(index)
+        elif number < tails[length]:  # On a tie, the earlier chapter keeps its place.
+            tails[length] = number
+            tail_indexes[length] = index
+    chosen: set[int] = set()
+    current = tail_indexes[-1] if tail_indexes else None
+    while current is not None:
+        chosen.add(current)
+        current = before[current]
+    return chosen
+
+
+def select_chapters(
+    links: list[ChapterLink], start: int, end: int
+) -> list[tuple[int, list[tuple[str, str]]]]:
+    """Group the links in a range as (number, [(title, url), ...])."""
+    groups: dict[int, list[tuple[str, str]]] = {}
+    for number, title, url in links:
+        if start <= number <= end:
+            groups.setdefault(number, []).append((title, url))
+    if not groups:
+        raise RuntimeError("No chapters matched the requested range.")
+    for number, parts in groups.items():
+        if len(parts) > MAX_PARTS_PER_CHAPTER:
+            raise RuntimeError(
+                f"The site lists {len(parts)} chapters that would all be saved as chapter {number}. "
+                "Its chapter numbers seem to restart, so they cannot be downloaded by number."
+            )
+    return sorted(groups.items())
+
+
+def join_chapter_parts(parts: list[tuple[str, str]]) -> tuple[str, str]:
+    """Merge (title, content) parts; later parts keep their title as a heading."""
+    title, content = parts[0]
+    return title, "\n\n".join([content, *(f"{name}\n\n{text}" for name, text in parts[1:])])
