@@ -158,7 +158,7 @@ export function decodeContentDispositionFilename(disposition: string) {
   return disposition.match(/filename="?([^";]+)"?/i)?.[1] || "";
 }
 
-export const SUPPORTED_SITES = ["69shuba.com", "twkan.com", "uukanshu.cc", "bookto##.com", "qidian.com"];
+export const SUPPORTED_SITES = ["52shuku.net", "69shuba.com", "twkan.com", "uukanshu.cc", "bookto##.com", "qidian.com"];
 
 export function sourceHost(url: string | null | undefined) {
   if (!url) return "";
@@ -183,7 +183,7 @@ export function sourceKey(url: string) {
 export function isSupportedSource(url: string) {
   const host = sourceHost(url);
   return (
-    ["69shuba.com", "twkan.com", "uukanshu.cc", "qidian.com"].includes(host) || /^bookto\d+\.com$/.test(host)
+    ["52shuku.net", "69shuba.com", "twkan.com", "uukanshu.cc", "qidian.com"].includes(host) || /^bookto\d+\.com$/.test(host)
   );
 }
 

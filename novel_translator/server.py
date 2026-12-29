@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from scraper import qidian_auth
+from scraper.download_52shuku import download_range as download_52shuku_range
 from scraper.download_69shuba import download_range as download_69shuba_range
 from scraper.download_bookto import download_range as download_bookto_range, is_bookto_host
 from scraper.download_qidian import download_range as download_qidian_range
@@ -99,6 +100,8 @@ _gzip_cache_lock = threading.Lock()
 
 def downloader_for_url(url: str):
     host = urllib.parse.urlparse(url).netloc.lower()
+    if host in {"52shuku.net", "www.52shuku.net"}:
+        return download_52shuku_range
     if host in {"69shuba.com", "www.69shuba.com"}:
         return download_69shuba_range
     if is_bookto_host(host):
@@ -110,7 +113,7 @@ def downloader_for_url(url: str):
     if host in {"qidian.com", "www.qidian.com"}:
         return download_qidian_range
     raise AppError(
-        "Supported scraper URLs are 69shuba.com, numbered Bookto domains, uukanshu.cc, twkan.com, and qidian.com."
+        "Supported scraper URLs are 52shuku.net, 69shuba.com, numbered Bookto domains, uukanshu.cc, twkan.com, and qidian.com."
     )
 
 

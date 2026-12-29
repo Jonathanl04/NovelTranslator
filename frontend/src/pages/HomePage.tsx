@@ -98,7 +98,7 @@ export function HomePage() {
           id="scrape-url"
           value={url}
           rows={2}
-          placeholder="Paste a book link from 69shuba, twkan, uukanshu, Bookto or Qidian…"
+          placeholder="Paste a book link from 52shuku, 69shuba, twkan, uukanshu, Bookto or Qidian…"
           className="block w-full resize-none bg-transparent px-5 pt-4 text-[15px] outline-none placeholder:text-muted-foreground"
           onChange={(event) => setUrl(event.target.value.replace(/\s*\n\s*/g, ""))}
           onKeyDown={(event) => {
