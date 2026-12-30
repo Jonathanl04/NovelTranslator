@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import json
+import re
 import time
 from bisect import bisect_left
 from collections import Counter
 from pathlib import Path
+from typing import Callable
 
 MAX_SOURCE_HISTORY = 20
 # More chapters than this under one number means the site restarts its numbering
@@ -104,8 +106,9 @@ def order_chapter_links(links: list[ChapterLink]) -> list[ChapterLink]:
 
     Authors sometimes misnumber a chapter, so a number read from the title can
     belong to two chapters. The one that fits the page's running order keeps
-    the number; the other takes the number of the chapter it follows on the
-    page, so it stays in story order and neither replaces the other.
+    the number. The others take the numbers missing from the page at that spot
+    when they fill the gap exactly; otherwise they take the number of the
+    chapter they follow, so they stay in story order and replace nothing.
     """
     counts = Counter(number for number, _, _ in links)
     if len(counts) == len(links):
@@ -121,18 +124,57 @@ def order_chapter_links(links: list[ChapterLink]) -> list[ChapterLink]:
     for index, (number, _, _) in enumerate(ordered):
         owners.setdefault(number, index)
 
+    numbers = _fill_number_gaps(ordered, in_sequence, owners)
     result: list[ChapterLink] = []
     previous = ordered[min(in_sequence)][0]
     for index, (number, title, url) in enumerate(ordered):
-        if owners[number] == index:
+        if index in numbers:
+            result.append((numbers[index], title, url))
+        elif owners[number] == index:
             result.append((number, title, url))
-            if index in in_sequence:
-                previous = number
         elif title != ordered[owners[number]][1]:  # Not just the same chapter listed twice.
             result.append((previous, title, url))
+        if index in in_sequence:
+            previous = numbers.get(index, number)
     owner_urls = {ordered[index][2] for index in owners.values()}
     # Within a number, its own chapter comes first; the sort keeps page order for the rest.
     return sorted(result, key=lambda item: (item[0], item[2] not in owner_urls))
+
+
+def _fill_number_gaps(
+    ordered: list[ChapterLink], in_sequence: set[int], owners: dict[int, int]
+) -> dict[int, int]:
+    """New numbers, by index, for misnumbered chapters that exactly fill a gap.
+
+    Only gaps between two chapters in sequence count: past the last one, nothing
+    tells a misnumbered chapter from numbering that restarts.
+    """
+    numbers: dict[int, int] = {}
+    anchors = sorted(in_sequence)
+    for position, (start, end) in enumerate(zip(anchors, anchors[1:])):
+        first = ordered[start][0]
+        extras = [
+            index
+            for index in range(start + 1, end)
+            if owners[ordered[index][0]] != index and ordered[index][1] != ordered[owners[ordered[index][0]]][1]
+        ]
+        if not extras:
+            continue
+        gap = [number for number in range(first + 1, ordered[end][0]) if number not in owners]
+        if len(gap) == len(extras):
+            numbers.update(zip(extras, gap))
+        elif (
+            not gap
+            and position
+            and len(extras) == 1
+            and ordered[extras[0]][0] == first
+            and ordered[anchors[position - 1]][0] == first - 2
+            and first - 1 not in owners
+        ):
+            # 131, 133, 133, 134: the first 133 is the misnumbered one.
+            numbers[start] = first - 1
+            numbers[extras[0]] = first
+    return numbers
 
 
 def _longest_increasing_run(numbers: list[int]) -> set[int]:
@@ -174,6 +216,34 @@ def select_chapters(
                 "Its chapter numbers seem to restart, so they cannot be downloaded by number."
             )
     return sorted(groups.items())
+
+
+def renumber_title(title: str, number: int, parse: Callable[[str], int | None]) -> str:
+    """Correct the number in a chapter title, keeping its style of numerals."""
+    if parse(title) in (None, number):
+        return title
+
+    def replacement(match: re.Match[str]) -> str:
+        digits = re.search(r"\d", match.group(1))
+        return f"第{number if digits else chinese_numeral(number)}章"
+
+    return re.sub(r"第(.+?)章", replacement, title, count=1)
+
+
+def chinese_numeral(number: int) -> str:
+    """Write 1 to 9999 the way chapter titles do, such as 十二 and 三百零五."""
+    if not 1 <= number <= 9999:
+        return str(number)
+    text = ""
+    zero = False
+    for unit, name in ((1000, "千"), (100, "百"), (10, "十"), (1, "")):
+        digit, number = divmod(number, unit)
+        if digit:
+            text += ("零" if zero else "") + "零一二三四五六七八九"[digit] + name
+            zero = False
+        elif text:
+            zero = True
+    return text.removeprefix("一") if text.startswith("一十") else text
 
 
 def join_chapter_parts(parts: list[tuple[str, str]]) -> tuple[str, str]:

@@ -17,6 +17,7 @@ from scraper.library import (
     has_cover,
     join_chapter_parts,
     order_chapter_links,
+    renumber_title,
     save_source_url,
     select_chapters,
     validate_chapter_range,
@@ -391,6 +392,7 @@ def download_range(
         title, content = join_chapter_parts(
             [extract_chapter_text(fetch_text(part_url), part_title) for part_title, part_url in links]
         )
+        title = renumber_title(title, source_number, parse_chapter_number)
         file_name = f"{chapter_number:03d}_{safe_name(title)}.txt"
         remove_existing_chapter_files(book_output_dir, chapter_number)
         (book_output_dir / file_name).write_text(f"{title}\n\n{content}\n", encoding="utf-8")
