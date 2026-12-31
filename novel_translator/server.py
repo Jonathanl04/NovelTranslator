@@ -14,6 +14,7 @@ from scraper import qidian_auth
 from scraper.download_52shuku import download_range as download_52shuku_range
 from scraper.download_69shuba import download_range as download_69shuba_range
 from scraper.download_bookto import download_range as download_bookto_range, is_bookto_host
+from scraper.download_novel543 import download_range as download_novel543_range
 from scraper.download_qidian import download_range as download_qidian_range
 from scraper.download_twkan import download_range as download_twkan_range
 from scraper.download_uukanshu import download_range as download_uukanshu_range
@@ -108,12 +109,14 @@ def downloader_for_url(url: str):
         return download_bookto_range
     if host in {"uukanshu.cc", "www.uukanshu.cc"}:
         return download_uukanshu_range
+    if host in {"novel543.com", "www.novel543.com"}:
+        return download_novel543_range
     if host in {"twkan.com", "www.twkan.com"}:
         return download_twkan_range
     if host in {"qidian.com", "www.qidian.com"}:
         return download_qidian_range
     raise AppError(
-        "Supported scraper URLs are 52shuku.net, 69shuba.com, numbered Bookto domains, uukanshu.cc, twkan.com, and qidian.com."
+        "Supported scraper URLs are 52shuku.net, 69shuba.com, numbered Bookto domains, novel543.com, uukanshu.cc, twkan.com, and qidian.com."
     )
 
 

@@ -103,7 +103,7 @@ Leaving the password unset disables authentication, which suits access from your
 
 ## Downloaders
 
-The app supports downloads from UU看書, 69书吧, Bookto, TWKAN, and Qidian. Bookto
+The app supports downloads from UU看書, 69书吧, 52shuku, novel543, Bookto, TWKAN, and Qidian. Bookto
 domain changes are handled automatically. The downloaders can also be run as
 modules from the repository root:
 
@@ -111,6 +111,7 @@ modules from the repository root:
 python -m scraper.download_52shuku https://www.52shuku.net/jiakong/28_b/bjX32.html 1 30
 python -m scraper.download_uukanshu https://uukanshu.cc/book/25771/ 1 30
 python -m scraper.download_69shuba https://www.69shuba.com/book/77582.htm 1 30
+python -m scraper.download_novel543 https://www.novel543.com/0517654496/ 1 30
 python -m scraper.download_bookto "https://bookto24.com/bbs/board.php?bo_table=novel&wr_id=27341&spage=1" 1 30
 ```
 
