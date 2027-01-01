@@ -148,6 +148,11 @@ export function displayTitle(metadata: NovelMetadata | undefined | null, name: s
   return metadata?.translated_name || name;
 }
 
+/** The book's synopsis, in English once it has been translated. */
+export function displayDescription(metadata: NovelMetadata | undefined | null) {
+  return metadata?.translated_description || metadata?.description || "";
+}
+
 export function errorMessage(error: unknown) {
   return error instanceof Error ? error.message : String(error);
 }

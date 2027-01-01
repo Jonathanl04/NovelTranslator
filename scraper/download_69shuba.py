@@ -14,10 +14,13 @@ from bs4 import BeautifulSoup
 from scrapling.fetchers import StealthyFetcher
 
 from scraper.library import (
+    description_text,
     has_cover,
     join_chapter_parts,
+    og_description,
     order_chapter_links,
     renumber_title,
+    save_description,
     save_source_url,
     select_chapters,
     validate_chapter_range,
@@ -266,6 +269,18 @@ def extract_cover_url(index_text: str, base_url: str) -> str | None:
     return urljoin(base_url, image.get("src", ""))
 
 
+def extract_description(book_page_text: str) -> str:
+    # The Markdown fallback does not keep the synopsis apart from the page.
+    if "Markdown Content:" in book_page_text:
+        return ""
+    soup = BeautifulSoup(book_page_text, "html.parser")
+    return description_text(soup.select_one(".navtxt p")) or og_description(soup)
+
+
+def fetch_description(url: str) -> str:
+    return extract_description(fetch_text(url))
+
+
 def extract_chapter_links(index_text: str, book_id: str) -> list[tuple[int, str, str]]:
     links: list[tuple[int, str, str]] = []
     seen: set[str] = set()
@@ -384,6 +399,7 @@ def download_range(
     book_output_dir = output_root / book_name / "source"
     book_output_dir.mkdir(parents=True, exist_ok=True)
     save_source_url(book_output_dir, book_name, url, chapter_offset, since_chapter=start + chapter_offset)
+    save_description(book_output_dir, extract_description(book_page_text))
     if progress:
         progress(
             {

@@ -4,7 +4,7 @@ import { Library, Plus, Search } from "lucide-react";
 import { BookCover } from "@/components/BookCover";
 import { EmptyState, Page, PageHeader, PageSpinner } from "@/components/Page";
 import { Button } from "@/components/ui/button";
-import { bookPath, displayTitle, formatInteger, sourceHost } from "@/appUtils";
+import { bookPath, displayDescription, displayTitle, formatInteger, sourceHost } from "@/appUtils";
 import { cn } from "@/lib/utils";
 import { useLibraryContext } from "@/state/library";
 import type { NovelMetadata } from "@/types";
@@ -131,7 +131,11 @@ const BookCard = memo(function BookCard({ name, metadata }: { name: string; meta
   const translated = metadata?.translated_count || 0;
   const percent = total ? (translated / total) * 100 : 0;
   return (
-    <Link to={bookPath(name)} className="group grid min-w-0 content-start gap-2 [content-visibility:auto] [contain-intrinsic-size:auto_300px]">
+    <Link
+      to={bookPath(name)}
+      title={displayDescription(metadata) || undefined}
+      className="group grid min-w-0 content-start gap-2 [content-visibility:auto] [contain-intrinsic-size:auto_300px]"
+    >
       <div className="relative">
         <BookCover
           url={metadata?.cover_url}

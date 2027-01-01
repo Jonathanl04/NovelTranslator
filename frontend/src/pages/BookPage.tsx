@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Link, Navigate, useNavigate, useSearchParams } from "react-router-dom";
 import { BookOpen, Download, Library, Loader2, Trash2 } from "lucide-react";
 import { BookCover } from "@/components/BookCover";
@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import {
   bookPath,
   chapterNumber,
+  displayDescription,
   displayTitle,
   formatInteger,
   getReadingProgress,
@@ -196,6 +197,7 @@ function BookHero() {
             {[host, `${formatInteger(total)} chapters`, `${formatInteger(translated)} translated`].filter(Boolean).join(" · ")}
           </div>
           <ProgressBar className="mt-3 max-w-xs" value={total ? (translated / total) * 100 : 0} />
+          <BookDescription text={displayDescription(metadata)} />
           <div className="mt-auto flex flex-wrap gap-2 pt-5">
             <Button asChild size="lg" className={cn(!firstChapter && "pointer-events-none opacity-50")}>
               <Link to={readPath(novel, (resumeChapter || firstChapter)?.filename)} aria-disabled={!firstChapter}>
@@ -234,6 +236,48 @@ function BookHero() {
         </div>
       </div>
     </section>
+  );
+}
+
+/** The synopsis, cut to a few lines until the reader asks for the rest. */
+function BookDescription({ text }: { text: string }) {
+  const paragraph = useRef<HTMLParagraphElement>(null);
+  const [expanded, setExpanded] = useState(false);
+  const [overflows, setOverflows] = useState(false);
+
+  useLayoutEffect(() => {
+    const element = paragraph.current;
+    if (!element || expanded) return;
+    const measure = () => setOverflows(element.scrollHeight > element.clientHeight + 1);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [expanded, text]);
+
+  if (!text) return null;
+  return (
+    <div className="mt-4 max-w-2xl">
+      <p
+        ref={paragraph}
+        className={cn(
+          "whitespace-pre-line text-sm leading-relaxed text-muted-foreground [overflow-wrap:anywhere]",
+          !expanded && "line-clamp-3"
+        )}
+      >
+        {text}
+      </p>
+      {(overflows || expanded) && (
+        <button
+          type="button"
+          onClick={() => setExpanded((value) => !value)}
+          aria-expanded={expanded}
+          className="mt-1 text-xs font-medium text-foreground/80 hover:text-foreground"
+        >
+          {expanded ? "Show less" : "Show more"}
+        </button>
+      )}
+    </div>
   );
 }
 

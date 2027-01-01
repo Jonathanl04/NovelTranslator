@@ -25,7 +25,12 @@ from .glossary_strategy import (
 )
 from .json_store import read_json, write_json
 from .novel_activity import begin_novel_work, end_novel_work, novel_work
-from .novel_names import ensure_translated_novel_name, needs_translated_novel_name
+from .novel_names import (
+    ensure_translated_description,
+    ensure_translated_novel_name,
+    needs_translated_description,
+    needs_translated_novel_name,
+)
 from .translation import translate_chapter
 
 ALLOWED_BULK_STATUSES = {"pending", "translating", "done", "failed", "aborted"}
@@ -179,22 +184,43 @@ def queued_chapters(novel: str) -> set[str]:
     }
 
 
+def needs_book_details_translation(novel: str, include_description: bool = True) -> bool:
+    return needs_translated_novel_name(novel) or (
+        include_description and needs_translated_description(novel)
+    )
+
+
 @novel_work
-def enqueue_novel_name_translation(novel: str) -> dict[str, Any]:
+def enqueue_novel_name_translation(novel: str, include_description: bool = False) -> dict[str, Any]:
+    """Queue the book's title, and its synopsis if asked, for translation.
+
+    The library lists every book, so it queues titles only; opening a book
+    also queues its synopsis, so they are not all translated at once.
+    """
     safe_novel = novel.strip()
     if not safe_novel:
         return empty_bulk_state("")
     with _bulk_lock:
         state = load_bulk_state(safe_novel)
-        if not needs_translated_novel_name(safe_novel):
+        if not needs_book_details_translation(safe_novel, include_description):
             return state
+        # A finished title job is redone when a synopsis arrives later.
+        state["items"] = [
+            item
+            for item in state["items"]
+            if not (
+                item["mode"] == "name"
+                and item["filename"] == NOVEL_NAME_TRANSLATION_FILENAME
+                and item["status"] == "done"
+            )
+        ]
         existing = next(
             (
                 item
                 for item in state["items"]
                 if item["mode"] == "name"
                 and item["filename"] == NOVEL_NAME_TRANSLATION_FILENAME
-                and item["status"] in {"pending", "translating", "done"}
+                and item["status"] in {"pending", "translating"}
             ),
             None,
         )
@@ -210,10 +236,10 @@ def enqueue_novel_name_translation(novel: str) -> dict[str, Any]:
         state["items"] = [
             {
                 "filename": NOVEL_NAME_TRANSLATION_FILENAME,
-                "title": "Novel title",
+                "title": "Book details",
                 "status": "pending",
                 "mode": "name",
-                "message": "Queued for title translation",
+                "message": "Queued for title and synopsis translation",
             },
             *state["items"],
         ]
@@ -529,7 +555,7 @@ def _process_bulk_translation_queue(novel: str, abort_event: Event) -> None:
                 item["status"] = "translating"
                 if current["mode"] == "name":
                     item["phase"] = "translating"
-                    item["message"] = "Translating novel title..."
+                    item["message"] = "Translating title and synopsis..."
                 elif current["mode"] == "full":
                     item["phase"] = "glossary"
                     item["message"] = "Populating glossary and translating..."
@@ -597,6 +623,9 @@ def _process_bulk_translation_queue(novel: str, abort_event: Event) -> None:
                 ensure_translated_novel_name(novel, should_abort=abort_event.is_set)
                 if needs_translated_novel_name(novel):
                     raise AppError("Translation backend did not return a translated title.")
+                ensure_translated_description(novel, should_abort=abort_event.is_set)
+                if needs_translated_description(novel):
+                    raise AppError("Translation backend did not return a translated synopsis.")
                 return
             full = item["mode"] == "full"
             prompt_kwargs = (

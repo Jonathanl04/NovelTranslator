@@ -10,6 +10,8 @@ from collections import Counter
 from pathlib import Path
 from typing import Callable
 
+from bs4 import BeautifulSoup, Tag
+
 MAX_SOURCE_HISTORY = 20
 # More chapters than this under one number means the site restarts its numbering
 # (say, for each volume), which title numbers cannot tell apart.
@@ -95,6 +97,47 @@ def validate_chapter_range(start: int, end: int, chapter_offset: int) -> None:
         raise ValueError("Invalid chapter range: start must be >= 1 and end must be >= start.")
     if start + chapter_offset < 1:
         raise ValueError("Chapter offset would number chapters below 1.")
+
+
+# Sites append search-engine keyword lines to the synopsis.
+DESCRIPTION_NOISE_RE = re.compile(r"^(?:小說|小说)(?:關鍵詞|关键词)[:：]")
+
+
+def clean_description(text: str) -> str:
+    lines = [line.strip() for line in text.splitlines()]
+    return "\n".join(line for line in lines if line and not DESCRIPTION_NOISE_RE.match(line))
+
+
+def description_text(node: Tag | None) -> str:
+    """Return a synopsis element's text, one paragraph per line."""
+    if node is None:
+        return ""
+    for child in node.find_all(["img", "script", "style"]):
+        child.decompose()
+    return clean_description(node.get_text("\n"))
+
+
+def og_description(soup: BeautifulSoup) -> str:
+    meta = soup.find("meta", property="og:description")
+    content = meta.get("content") if meta else None
+    return clean_description(str(content)) if content else ""
+
+
+def save_description(output_dir: Path, description: str) -> None:
+    """Store the book's synopsis unless it already has one.
+
+    A book keeps the synopsis of the source it was first downloaded from, so
+    switching sources does not throw away its translated description.
+    """
+    description = description.strip()
+    if not description:
+        return
+    book_dir = output_dir.parent
+    metadata = read_metadata(book_dir)
+    if str(metadata.get("description", "")).strip():
+        return
+    metadata["description"] = description
+    write_metadata(book_dir, metadata)
 
 
 def has_cover(output_dir: Path) -> bool:

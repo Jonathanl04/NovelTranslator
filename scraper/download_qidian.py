@@ -12,7 +12,14 @@ from urllib.parse import urlparse
 import requests
 from bs4 import BeautifulSoup
 
-from scraper.library import has_cover, save_source_url, validate_chapter_range
+from scraper.library import (
+    description_text,
+    has_cover,
+    og_description,
+    save_description,
+    save_source_url,
+    validate_chapter_range,
+)
 from scraper.qidian_auth import UA, load_cookies
 
 DATA_ROOT = Path(os.environ.get("NOVEL_TRANSLATOR_DATA_DIR", "data"))
@@ -179,6 +186,32 @@ def extract_book_info(html: str) -> tuple[str, str | None]:
                     break
 
     return title, cover_url
+
+
+def extract_description(html: str) -> str:
+    soup = BeautifulSoup(html, "html.parser")
+    return description_text(soup.select_one("#book-intro-detail")) or og_description(soup)
+
+
+def fetch_description(url: str) -> str:
+    from playwright.sync_api import sync_playwright
+
+    cookies = load_cookies()
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(
+            headless=True,
+            args=["--disable-blink-features=AutomationControlled"],
+        )
+        try:
+            ctx = browser.new_context(user_agent=UA, locale="zh-CN")
+            if cookies:
+                ctx.add_cookies(cookies)
+            # Slow pages fill in the synopsis after the first paint.
+            html = _page_fetch(ctx, url, wait_selector="#book-intro-detail", wait_ms=1_000)
+        finally:
+            browser.close()
+    _assert_not_captcha(html)
+    return extract_description(html)
 
 
 def _assert_chapter_accessible(soup: BeautifulSoup, fallback_title: str) -> None:
@@ -414,6 +447,7 @@ def download_range(
             book_output_dir = output_root / book_name / "source"
             book_output_dir.mkdir(parents=True, exist_ok=True)
             save_source_url(book_output_dir, book_name, url, chapter_offset, since_chapter=start + chapter_offset)
+            save_description(book_output_dir, extract_description(book_html))
 
             if progress:
                 progress(

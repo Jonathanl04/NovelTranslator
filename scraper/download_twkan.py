@@ -13,7 +13,14 @@ from urllib.parse import urlparse
 from bs4 import BeautifulSoup
 from curl_cffi import requests as cf_requests
 
-from scraper.library import has_cover, save_source_url, validate_chapter_range
+from scraper.library import (
+    description_text,
+    has_cover,
+    og_description,
+    save_description,
+    save_source_url,
+    validate_chapter_range,
+)
 
 DATA_ROOT = Path(os.environ.get("NOVEL_TRANSLATOR_DATA_DIR", "data"))
 OUTPUT_ROOT = Path(os.environ.get("NOVEL_TRANSLATOR_OUTPUT_ROOT", DATA_ROOT))
@@ -144,6 +151,15 @@ def extract_cover_url(index_text: str) -> str | None:
     return None
 
 
+def extract_description(index_text: str) -> str:
+    soup = BeautifulSoup(index_text, "html.parser")
+    return description_text(soup.select_one(".navtxt p")) or og_description(soup)
+
+
+def fetch_description(url: str) -> str:
+    return extract_description(fetch_text(url))
+
+
 def extract_chapter_links(chapter_list_text: str, book_id: str) -> list[tuple[int, str, str]]:
     soup = BeautifulSoup(chapter_list_text, "html.parser")
     links: list[tuple[int, str, str]] = []
@@ -236,6 +252,7 @@ def download_range(
     book_output_dir = output_root / book_name / "source"
     book_output_dir.mkdir(parents=True, exist_ok=True)
     save_source_url(book_output_dir, book_name, url, chapter_offset, since_chapter=start + chapter_offset)
+    save_description(book_output_dir, extract_description(index_text))
     if progress:
         progress(
             {

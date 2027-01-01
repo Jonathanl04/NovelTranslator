@@ -136,6 +136,10 @@ export type NovelMetadata = {
   translated_name: string;
   cover_url: string | null;
   source_url: string | null;
+  /** The source site's synopsis, in the book's language. */
+  description: string;
+  /** Its English translation, or "" until it is translated. */
+  translated_description: string;
   /** Book chapter number = source chapter number + chapter_offset. */
   chapter_offset: number;
   sources: SourceEntry[];

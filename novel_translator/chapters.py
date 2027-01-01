@@ -155,16 +155,17 @@ def novel_metadata(
 ) -> dict[str, Any]:
     output_root = output_root or settings.OUTPUT_ROOT
     safe_novel = safe_segment(novel, "novel")
-    from .novel_names import load_novel_display_name
+    from .novel_names import load_novel_description, load_novel_display_name
 
     if enqueue_name:
         try:
             from .bulk_translate import enqueue_novel_name_translation
 
-            enqueue_novel_name_translation(safe_novel)
+            enqueue_novel_name_translation(safe_novel, include_description=True)
         except AppError:
             pass
     translated_name = load_novel_display_name(safe_novel, output_root)
+    description, translated_description = load_novel_description(safe_novel, output_root)
     path = cover_path(safe_novel, output_root)
     metadata = read_json(output_root / safe_novel / "metadata.json", {})
     if not isinstance(metadata, dict):
@@ -184,6 +185,8 @@ def novel_metadata(
         # The version parameter lets browsers cache covers until they change.
         "cover_url": f"/api/cover?novel={quote(safe_novel)}&v={int(_mtime(path))}" if path else None,
         "source_url": source_url or None,
+        "description": description,
+        "translated_description": translated_description,
         "chapter_offset": chapter_offset_of(metadata),
         "sources": source_history(metadata),
         "chapter_count": len(chapters),

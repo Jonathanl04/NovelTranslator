@@ -604,7 +604,7 @@ class TranslatorAppTests(unittest.TestCase):
 
             self.assertTrue((output / "修仙日记" / "source").is_dir())
             self.assertFalse((output / "Cultivation Diary").exists())
-            self.assertEqual(state["items"][0]["title"], "Novel title")
+            self.assertEqual(state["items"][0]["title"], "Book details")
             self.assertEqual(state["items"][0]["mode"], "name")
             self.assertEqual(state["items"][0]["status"], "pending")
 

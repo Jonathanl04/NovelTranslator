@@ -61,3 +61,10 @@ NOVEL_NAME_SCHEMA = {
     "required": ["translated_name"],
     "additionalProperties": False,
 }
+
+NOVEL_DESCRIPTION_SCHEMA = {
+    "type": "object",
+    "properties": {"translated_description": {"type": "string"}},
+    "required": ["translated_description"],
+    "additionalProperties": False,
+}
