@@ -22,7 +22,10 @@ export function StatusProvider({ children }: { children: ReactNode }) {
   const showStatus = useCallback<ShowStatus>((message, isError = false) => {
     if (!message) return;
     const id = ++nextId.current;
-    setToasts((current) => [...current.filter((toast) => toast.message !== message), { id, message, error: isError }].slice(-MAX_TOASTS));
+    setToasts((current) => {
+      if (current.some((toast) => toast.message === message && toast.error === isError)) return current;
+      return [...current, { id, message, error: isError }].slice(-MAX_TOASTS);
+    });
   }, []);
 
   return (
@@ -42,8 +45,26 @@ export function StatusProvider({ children }: { children: ReactNode }) {
 
 function ToastItem({ toast, onDismiss }: { toast: Toast; onDismiss: (id: number) => void }) {
   useEffect(() => {
-    const timer = window.setTimeout(() => onDismiss(toast.id), toast.error ? 9000 : 4000);
-    return () => window.clearTimeout(timer);
+    let remaining = toast.error ? 6000 : 4000;
+    let started = 0;
+    let timer: number | undefined;
+    function updateTimer() {
+      if (timer !== undefined) {
+        window.clearTimeout(timer);
+        remaining -= performance.now() - started;
+        timer = undefined;
+      }
+      if (!document.hidden) {
+        started = performance.now();
+        timer = window.setTimeout(() => onDismiss(toast.id), remaining);
+      }
+    }
+    updateTimer();
+    document.addEventListener("visibilitychange", updateTimer);
+    return () => {
+      document.removeEventListener("visibilitychange", updateTimer);
+      window.clearTimeout(timer);
+    };
   }, [onDismiss, toast]);
 
   const Icon = toast.error ? CircleAlert : CircleCheck;

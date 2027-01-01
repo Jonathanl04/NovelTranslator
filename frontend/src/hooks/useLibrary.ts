@@ -34,7 +34,7 @@ export function useLibrary(onStatus: (message: string, isError?: boolean) => voi
   const [scrapeState, setScrapeState] = useState<ScrapeState>(emptyScrapeState);
   const [qidianAuth, setQidianAuth] = useState<QidianAuthState>({ logged_in: false });
   const [recent, setRecent] = useState<string[]>(getRecentBooks);
-  const handledScrapeResult = useRef("");
+  const awaitingScrapeResult = useRef(false);
   const [loadVersion, setLoadVersion] = useState(0);
   const [loadError, setLoadError] = useState("");
   const reload = useCallback(() => setLoadVersion((version) => version + 1), []);
@@ -120,24 +120,41 @@ export function useLibrary(onStatus: (message: string, isError?: boolean) => voi
 
   useEffect(() => {
     if (!scrapeState.running) return;
-    const interval = window.setInterval(() => {
-      api.scrapeState().then(setScrapeState).catch((error) => onStatus(errorMessage(error), true));
+    let active = true;
+    let pending = false;
+    let lastError = "";
+    const interval = window.setInterval(async () => {
+      if (pending) return;
+      pending = true;
+      try {
+        const state = await api.scrapeState();
+        if (active) setScrapeState(state);
+        lastError = "";
+      } catch (error) {
+        const message = errorMessage(error);
+        if (active && message !== lastError) onStatus(message, true);
+        lastError = message;
+      } finally {
+        pending = false;
+      }
     }, 1000);
-    return () => window.clearInterval(interval);
+    return () => { active = false; window.clearInterval(interval); };
   }, [onStatus, scrapeState.running]);
 
   useEffect(() => {
-    if (scrapeState.stage === "failed" && scrapeState.error) {
-      const key = `failed:${scrapeState.error}`;
-      if (handledScrapeResult.current === key) return;
-      handledScrapeResult.current = key;
+    // The server retains the last result. Only announce jobs this tab
+    // started or observed running, never historical results on page load.
+    if (scrapeState.running) {
+      awaitingScrapeResult.current = true;
+      return;
+    }
+    if (!awaitingScrapeResult.current) return;
+    awaitingScrapeResult.current = false;
+    if (scrapeState.stage === "failed") {
       onStatus(scrapeState.message || scrapeState.error, true);
       return;
     }
     if (scrapeState.stage === "cancelled") {
-      const key = `cancelled:${scrapeState.novel}:${scrapeState.current}`;
-      if (handledScrapeResult.current === key) return;
-      handledScrapeResult.current = key;
       refresh()
         .then(() => onStatus(scrapeState.message || "Download cancelled."))
         .catch((error) => onStatus(errorMessage(error), true));
@@ -145,9 +162,6 @@ export function useLibrary(onStatus: (message: string, isError?: boolean) => voi
     }
     const result = scrapeState.result;
     if (scrapeState.stage !== "done" || !result) return;
-    const key = `${result.novel}:${result.chapter_count}:${result.files.join("|")}`;
-    if (handledScrapeResult.current === key) return;
-    handledScrapeResult.current = key;
     refresh()
       .then(() => onStatus(`Downloaded ${result.chapter_count} ${result.chapter_count === 1 ? "chapter" : "chapters"} for ${result.novel}.`))
       .catch((error) => onStatus(errorMessage(error), true));
@@ -155,9 +169,10 @@ export function useLibrary(onStatus: (message: string, isError?: boolean) => voi
 
   const runScrape = useCallback(async (request: ScrapeRequest) => {
     if (scrapeState.running) return false;
-    handledScrapeResult.current = "";
     try {
-      setScrapeState(await api.scrape(request));
+      const state = await api.scrape(request);
+      awaitingScrapeResult.current = true;
+      setScrapeState(state);
       return true;
     } catch (error) {
       onStatus(errorMessage(error), true);

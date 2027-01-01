@@ -112,6 +112,25 @@ class FrontendRegressionTests(unittest.TestCase):
             self.page.wait_for_timeout(50)
         self.fail("Expected browser request did not arrive")
 
+    def test_download_error_expires_and_does_not_replay_on_reload(self):
+        message = "Scrape failed: No chapters matched the requested range."
+        failure = dict(running=False, stage="failed", error="Invalid range", message=message)
+        self.page.route("**/api/scrape", lambda route: route.fulfill(json=failure))
+        self.page.goto("http://review.local/")
+        source = self.page.locator("#scrape-url")
+        source.fill("https://www.novel543.com/123")
+        error = self.page.get_by_text(message, exact=True)
+        self.assertEqual(error.count(), 0)
+        source.press("Enter")
+        error.wait_for()
+        error.wait_for(state="detached", timeout=8000)
+        source.press("Enter")
+        error.wait_for()
+        self.page.get_by_role("button", name="Dismiss", exact=True).click()
+        self.page.reload()
+        source.wait_for()
+        self.assertEqual(error.count(), 0)
+
     def test_settings_are_serialized_and_failed_save_can_be_retried(self):
         self.page.goto("http://review.local/settings")
         self.page.locator("#openrouter-api-key").fill("unsaved-test-key")

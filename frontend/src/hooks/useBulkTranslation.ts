@@ -109,12 +109,14 @@ export function useBulkTranslation({
     if (!novel || !running) return;
     let active = true;
     let pending = false;
+    let lastError = "";
     const isCurrent = currentRequest();
     const interval = window.setInterval(() => {
       if (pending || !isCurrent()) return;
       pending = true;
       api.bulkTranslation(novel).then(async (state) => {
         if (!active || !isCurrent()) return;
+        lastError = "";
         // Most polls return the same state; skip them so nothing re-renders.
         if (JSON.stringify(state) === previousJson.current) return;
         const previousState = previous.current;
@@ -122,7 +124,9 @@ export function useBulkTranslation({
         await refresh(state, previousState, isCurrent);
       }).catch((error: unknown) => {
         // Applying progress can clean up this effect while its refresh is still in flight.
-        if (isCurrent()) onStatus(error instanceof Error ? error.message : String(error), true);
+        const message = error instanceof Error ? error.message : String(error);
+        if (isCurrent() && message !== lastError) onStatus(message, true);
+        lastError = message;
       }).finally(() => { pending = false; });
     }, 1500);
     return () => { active = false; window.clearInterval(interval); };

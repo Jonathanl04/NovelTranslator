@@ -30,7 +30,8 @@ export function HomePage() {
   const [end, setEnd] = useState("30");
   const trimmedUrl = url.trim();
   const supported = isSupportedSource(trimmedUrl);
-  const busy = library.scrapeState.running;
+  const { running: busy, stage, result, novel } = library.scrapeState;
+  const downloadedBook = result?.novel || novel;
 
   // A link that is already some book's source continues that book, offset included.
   const matchedBook = useMemo<NovelMetadata | undefined>(() => {
@@ -149,6 +150,11 @@ export function HomePage() {
           <QidianLoginPanel auth={library.qidianAuth} onSaveCookies={library.saveQidianCookies} onLogout={library.logoutQidian} />
         )}
         <ScrapeProgress state={library.scrapeState} onCancel={library.cancelScrape} />
+        {!busy && (stage === "done" || stage === "cancelled") && downloadedBook && (
+          <Link to={bookPath(downloadedBook)} className="text-sm font-medium hover:underline">
+            Open {displayTitle(library.metadataByName[downloadedBook], downloadedBook)}
+          </Link>
+        )}
       </div>
 
       <ContinueReading />
